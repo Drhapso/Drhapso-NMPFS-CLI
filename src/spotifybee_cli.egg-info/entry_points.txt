@@ -1,0 +1,2 @@
+[console_scripts]
+spotifybee = spotifybee_cli.cli:main

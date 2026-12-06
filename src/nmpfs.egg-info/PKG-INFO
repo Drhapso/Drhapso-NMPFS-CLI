@@ -1,0 +1,33 @@
+Metadata-Version: 2.4
+Name: nmpfs
+Version: 1.0.0
+Summary: Drhapso Download Center NMPFS (No More Paid For Streaming) - Herramienta CLI libre y sin DRM para descargar y convertir audio desde múltiples plataformas.
+Requires-Python: >=3.11
+Description-Content-Type: text/markdown
+Requires-Dist: rich>=13.7.0
+Requires-Dist: httpx>=0.27.0
+Requires-Dist: mutagen>=1.47.0
+
+# Drhapso Download Center NMPFS (No More Paid For Streaming)
+
+Herramienta **100% libre y de código abierto** en consola para descargar y convertir audio desde enlaces de Spotify, URLs de múltiples plataformas o búsquedas por texto, usando `yt-dlp` y `ffmpeg` con un menú interactivo en `Rich`.
+
+## Características
+- **Menú interactivo en consola** con tabla de estado, vista previa de pistas y barras de progreso en tiempo real.
+- **Multi-plataforma:** enlaces de Spotify (sin API keys obligatorias), YouTube, SoundCloud y cualquier plataforma soportada por `yt-dlp`, además de búsqueda directa por texto.
+- **Múltiples formatos:** `mp3`, `m4a`, `flac`, `opus`, `wav`, `aac`, `ogg`.
+- **Etiquetado automático:** incrusta título, artista, álbum, número de pista y carátula.
+- **Modo lotes (`.txt`)** y **modo CLI directo** para automatización.
+
+## Uso rápido
+
+```powershell
+# Menú interactivo
+.\.venv\Scripts\nmpfs.exe
+
+# Descarga directa desde terminal
+.\.venv\Scripts\nmpfs.exe "https://open.spotify.com/track/..." -f mp3 -y
+
+# Diagnóstico de binarios (yt-dlp / ffmpeg)
+.\.venv\Scripts\nmpfs.exe --doctor
+```

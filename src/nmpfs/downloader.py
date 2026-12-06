@@ -1,0 +1,261 @@
+"""Motor de descarga y conversión de audio basado en yt-dlp y ffmpeg."""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Optional
+
+import httpx
+from mutagen.flac import FLAC, Picture
+from mutagen.id3 import APIC, COMM, ID3, TALB, TENC, TIT2, TPE1, TRCK, ID3NoHeaderError
+from mutagen.mp3 import MP3
+from mutagen.mp4 import MP4, MP4Cover
+
+from .config import AppConfig
+from .metadata import DEFAULT_HEADERS, TrackInfo
+
+PROGRESS_RE = re.compile(r"\[download\]\s+(\d+(?:\.\d+)?)%")
+INVALID_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+FINAL_FILE_PREFIX = "__FINAL_FILE__:"
+
+
+@dataclass
+class DownloadResult:
+    """Resultado individual de descarga y conversión."""
+
+    track: TrackInfo
+    success: bool
+    file_path: Optional[Path] = None
+    error: Optional[str] = None
+
+
+def sanitize_filename(name: str) -> str:
+    """Limpia caracteres inválidos para rutas de Windows/POSIX."""
+    cleaned = INVALID_FILENAME_RE.sub("_", name).strip(" .")
+    return cleaned[:160] or "audio_track"
+
+
+def build_yt_dlp_command(
+    track: TrackInfo,
+    config: AppConfig,
+    yt_dlp_bin: str,
+    ffmpeg_bin: Optional[str],
+) -> list[str]:
+    """Construye el comando yt-dlp equivalente al flujo de SpotifyBee."""
+    out_dir = Path(config.output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if track.direct_url:
+        template = str(out_dir / "%(title)s.%(ext)s")
+    else:
+        safe_name = sanitize_filename(track.display_name)
+        template = str(out_dir / f"{safe_name}.%(ext)s")
+
+    cmd = [
+        yt_dlp_bin,
+        "--newline",
+        "--progress",
+        "--no-warnings",
+        "--ignore-config",
+        "--force-ipv4",
+        "--extract-audio",
+        "--audio-format",
+        config.audio_format,
+        "--audio-quality",
+        config.audio_quality,
+        "--format",
+        "bestaudio[ext=m4a]/bestaudio/best",
+        "--retries",
+        "3",
+        "--fragment-retries",
+        "5",
+        "--retry-sleep",
+        "1",
+        "--concurrent-fragments",
+        "1",
+        "--no-abort-on-unavailable-fragments",
+        "--extractor-args",
+        "youtube:player_client=android,web",
+        "--print",
+        f"after_move:{FINAL_FILE_PREFIX}%(filepath)s",
+        "-o",
+        template,
+        "--user-agent",
+        DEFAULT_HEADERS["User-Agent"],
+    ]
+
+    if ffmpeg_bin:
+        cmd.extend(["--ffmpeg-location", str(Path(ffmpeg_bin).parent)])
+
+    cmd.append(track.search_query)
+    return cmd
+
+
+def embed_tags(file_path: Path, track: TrackInfo, embed_cover: bool = True) -> None:
+    """Incrusta metadatos (título, artista, álbum, carátula) en el archivo final."""
+    if not file_path.is_file():
+        return
+
+    cover_bytes: Optional[bytes] = None
+    cover_mime = "image/jpeg"
+    if embed_cover and track.cover_url:
+        try:
+            with httpx.Client(timeout=10.0, follow_redirects=True) as client:
+                r = client.get(track.cover_url)
+                if r.status_code == 200 and r.content:
+                    cover_bytes = r.content
+                    ct = r.headers.get("content-type", "").lower()
+                    if "png" in ct:
+                        cover_mime = "image/png"
+        except Exception:
+            cover_bytes = None
+
+    ext = file_path.suffix.lower()
+    if ext == ".mp3":
+        _tag_mp3(file_path, track, cover_bytes, cover_mime)
+    elif ext in (".m4a", ".mp4", ".aac"):
+        _tag_mp4(file_path, track, cover_bytes, cover_mime)
+    elif ext == ".flac":
+        _tag_flac(file_path, track, cover_bytes, cover_mime)
+
+
+def _tag_mp3(path: Path, track: TrackInfo, cover: Optional[bytes], mime: str) -> None:
+    try:
+        audio = MP3(path, ID3=ID3)
+        try:
+            audio.add_tags()
+        except Exception:
+            pass
+        if track.title:
+            audio.tags.add(TIT2(encoding=3, text=track.title))
+        if track.artist:
+            audio.tags.add(TPE1(encoding=3, text=track.artist))
+        if track.album:
+            audio.tags.add(TALB(encoding=3, text=track.album))
+        if track.track_number:
+            audio.tags.add(TRCK(encoding=3, text=str(track.track_number)))
+        audio.tags.add(TENC(encoding=3, text="Drhapso Download Center NMPFS"))
+        audio.tags.add(COMM(encoding=3, lang="eng", desc="", text="Downloaded by NMPFS (No More Paid For Streaming)"))
+        if cover:
+            audio.tags.add(APIC(encoding=3, mime=mime, type=3, desc="Cover", data=cover))
+        audio.save(v2_version=3)
+    except ID3NoHeaderError:
+        pass
+
+
+def _tag_mp4(path: Path, track: TrackInfo, cover: Optional[bytes], mime: str) -> None:
+    audio = MP4(path)
+    if track.title:
+        audio["\xa9nam"] = [track.title]
+    if track.artist:
+        audio["\xa9ART"] = [track.artist]
+    if track.album:
+        audio["\xa9alb"] = [track.album]
+    if track.track_number:
+        audio["trkn"] = [(track.track_number, 0)]
+    audio["\xa9too"] = ["Drhapso Download Center NMPFS"]
+    if cover:
+        fmt = MP4Cover.FORMAT_PNG if "png" in mime else MP4Cover.FORMAT_JPEG
+        audio["covr"] = [MP4Cover(cover, imageformat=fmt)]
+    audio.save()
+
+
+def _tag_flac(path: Path, track: TrackInfo, cover: Optional[bytes], mime: str) -> None:
+    audio = FLAC(path)
+    if track.title:
+        audio["title"] = track.title
+    if track.artist:
+        audio["artist"] = track.artist
+    if track.album:
+        audio["album"] = track.album
+    if track.track_number:
+        audio["tracknumber"] = str(track.track_number)
+    audio["encoded_by"] = "Drhapso Download Center NMPFS"
+    if cover:
+        pic = Picture()
+        pic.type = 3
+        pic.mime = mime
+        pic.desc = "Cover"
+        pic.data = cover
+        audio.clear_pictures()
+        audio.add_picture(pic)
+    audio.save()
+
+
+class AudioDownloader:
+    """Orquesta descargas individuales o en lote con reporte de progreso."""
+
+    def __init__(self, config: AppConfig) -> None:
+        self.config = config
+
+    def download_track(
+        self,
+        track: TrackInfo,
+        on_progress: Optional[Callable[[float, str], None]] = None,
+    ) -> DownloadResult:
+        yt_dlp_bin = self.config.resolved_yt_dlp()
+        if not yt_dlp_bin:
+            return DownloadResult(
+                track=track,
+                success=False,
+                error="No se encontró yt-dlp. Instálalo o configúralo en Ajustes.",
+            )
+
+        ffmpeg_bin = self.config.resolved_ffmpeg()
+        cmd = build_yt_dlp_command(track, self.config, yt_dlp_bin, ffmpeg_bin)
+
+        creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        final_file: Optional[Path] = None
+        last_error_lines: list[str] = []
+
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=creation_flags,
+            )
+            assert proc.stdout is not None
+            for raw_line in proc.stdout:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                if line.startswith(FINAL_FILE_PREFIX):
+                    candidate = line[len(FINAL_FILE_PREFIX) :].strip()
+                    if candidate:
+                        final_file = Path(candidate)
+                    continue
+                m = PROGRESS_RE.search(line)
+                if m and on_progress:
+                    on_progress(float(m.group(1)), "Descargando...")
+                elif "[ExtractAudio]" in line and on_progress:
+                    on_progress(98.0, f"Convirtiendo a {self.config.audio_format.upper()}...")
+                elif line.startswith("ERROR:"):
+                    last_error_lines.append(line)
+
+            rc = proc.wait()
+            if rc != 0:
+                msg = last_error_lines[-1] if last_error_lines else f"yt-dlp salió con código {rc}"
+                return DownloadResult(track=track, success=False, error=msg)
+
+            if final_file and final_file.is_file() and self.config.embed_metadata and not track.direct_url:
+                if on_progress:
+                    on_progress(99.0, "Incrustando metadatos y carátula...")
+                try:
+                    embed_tags(final_file, track, embed_cover=self.config.embed_cover)
+                except Exception:
+                    pass
+
+            if on_progress:
+                on_progress(100.0, "Completado")
+            return DownloadResult(track=track, success=True, file_path=final_file)
+
+        except Exception as exc:
+            return DownloadResult(track=track, success=False, error=str(exc))

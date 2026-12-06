@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nmpfs"
+version = "1.0.0"
+description = "Drhapso Download Center NMPFS (No More Paid For Streaming) - Herramienta CLI libre y sin DRM para descargar y convertir audio desde múltiples plataformas."
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "rich>=13.7.0",
+    "httpx>=0.27.0",
+    "mutagen>=1.47.0",
+]
+
+[project.scripts]
+nmpfs = "nmpfs.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

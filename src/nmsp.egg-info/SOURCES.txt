@@ -1,0 +1,15 @@
+README.md
+pyproject.toml
+src/nmsp/__init__.py
+src/nmsp/__main__.py
+src/nmsp/cli.py
+src/nmsp/config.py
+src/nmsp/downloader.py
+src/nmsp/metadata.py
+src/nmsp.egg-info/PKG-INFO
+src/nmsp.egg-info/SOURCES.txt
+src/nmsp.egg-info/dependency_links.txt
+src/nmsp.egg-info/entry_points.txt
+src/nmsp.egg-info/requires.txt
+src/nmsp.egg-info/top_level.txt
+tests/test_nmsp.py
