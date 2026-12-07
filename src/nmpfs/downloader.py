@@ -87,7 +87,7 @@ def build_yt_dlp_command(
         "--retry-sleep",
         "1",
         "--concurrent-fragments",
-        "1",
+        "4",
         "--no-abort-on-unavailable-fragments",
         "--extractor-args",
         "youtube:player_client=android,web",

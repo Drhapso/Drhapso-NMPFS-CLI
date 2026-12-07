@@ -11,6 +11,7 @@ from typing import Optional
 import mutagen
 
 from .config import SUPPORTED_FORMATS
+from .metadata import TrackInfo
 
 UNKNOWN_ARTIST_DIR = "Artista desconocido"
 UNKNOWN_ALBUM_DIR = "Álbum desconocido"
@@ -23,7 +24,7 @@ class OrganizeItemResult:
 
     source: Path
     destination: Optional[Path]
-    status: str  # "moved" | "already_organized" | "skipped" | "error"
+    status: str  # "moved" | "overwritten" | "already_organized" | "skipped" | "error"
     detail: str = ""
 
 
@@ -32,6 +33,7 @@ class OrganizeSummary:
     """Resumen global de la organización de archivos ya descargados."""
 
     moved: int = 0
+    overwritten: int = 0
     already_organized: int = 0
     skipped: int = 0
     errors: int = 0
@@ -85,6 +87,92 @@ def extract_audio_artist_album(file_path: Path) -> tuple[str, str]:
     return artist, album
 
 
+def _norm_text(value: str) -> str:
+    return " ".join((value or "").split()).casefold()
+
+
+def _sanitize_name(value: str) -> str:
+    return INVALID_DIR_RE.sub("_", (value or "").strip()).strip(" .")[:160]
+
+
+def _extract_audio_artist_title(file_path: Path) -> tuple[str, str]:
+    """Extrae (artista, título) desde metadatos o nombre de archivo."""
+    artist = ""
+    title = ""
+    try:
+        audio = mutagen.File(file_path, easy=True)
+        artist = _first_tag(audio, "artist", "albumartist")
+        title = _first_tag(audio, "title")
+    except Exception:
+        pass
+
+    if " - " in file_path.stem:
+        stem_artist, stem_title = file_path.stem.split(" - ", 1)
+        if not artist:
+            artist = stem_artist.strip()
+        if not title:
+            title = stem_title.strip()
+
+    return artist, title
+
+
+def scan_existing_tracks(
+    tracks: list[TrackInfo],
+    base_dir: Path,
+) -> tuple[list[TrackInfo], list[tuple[TrackInfo, Path]]]:
+    """Escanea base_dir (y subcarpetas) para omitir pistas que ya existen con mismo artista y título."""
+    if not base_dir.is_dir():
+        return list(tracks), []
+
+    audio_exts = {f".{ext.lower()}" for ext in SUPPORTED_FORMATS}
+    by_stem: dict[str, Path] = {}
+    by_artist_title: dict[tuple[str, str], Path] = {}
+
+    for file_path in sorted(base_dir.rglob("*")):
+        if not file_path.is_file() or file_path.suffix.lower() not in audio_exts:
+            continue
+        stem_key = _norm_text(file_path.stem)
+        if stem_key and stem_key not in by_stem:
+            by_stem[stem_key] = file_path
+
+        artist, title = _extract_audio_artist_title(file_path)
+        if artist and title:
+            for a_cand, t_cand in (
+                (artist, title),
+                (_sanitize_name(artist), _sanitize_name(title)),
+            ):
+                pair = (_norm_text(a_cand), _norm_text(t_cand))
+                if pair[0] and pair[1] and pair not in by_artist_title:
+                    by_artist_title[pair] = file_path
+
+    pending: list[TrackInfo] = []
+    existing: list[tuple[TrackInfo, Path]] = []
+
+    for track in tracks:
+        matched_path: Optional[Path] = None
+        if track.artist and track.title:
+            for a_cand, t_cand in (
+                (track.artist, track.title),
+                (_sanitize_name(track.artist), _sanitize_name(track.title)),
+            ):
+                pair = (_norm_text(a_cand), _norm_text(t_cand))
+                if pair in by_artist_title:
+                    matched_path = by_artist_title[pair]
+                    break
+
+        if matched_path is None and (not track.direct_url or track.artist):
+            stem_key = _norm_text(_sanitize_name(track.display_name))
+            if stem_key in by_stem:
+                matched_path = by_stem[stem_key]
+
+        if matched_path is not None:
+            existing.append((track, matched_path))
+        else:
+            pending.append(track)
+
+    return pending, existing
+
+
 def organize_downloaded_files(base_dir: Path) -> OrganizeSummary:
     """Reorganiza los archivos de audio existentes en base_dir/Artista/Álbum."""
     summary = OrganizeSummary()
@@ -110,23 +198,25 @@ def organize_downloaded_files(base_dir: Path) -> OrganizeSummary:
             )
             continue
 
-        if target_path.exists():
-            summary.skipped += 1
-            summary.items.append(
-                OrganizeItemResult(
-                    file_path,
-                    target_path,
-                    "skipped",
-                    "Ya existe un archivo con el mismo nombre en destino",
-                )
-            )
-            continue
-
         try:
             target_dir.mkdir(parents=True, exist_ok=True)
+            overwritten = target_path.exists()
+            if overwritten:
+                target_path.unlink()
             shutil.move(str(file_path), str(target_path))
-            summary.moved += 1
-            summary.items.append(OrganizeItemResult(file_path, target_path, "moved"))
+            if overwritten:
+                summary.overwritten += 1
+                summary.items.append(
+                    OrganizeItemResult(
+                        file_path,
+                        target_path,
+                        "overwritten",
+                        "Archivo existente sobrescrito",
+                    )
+                )
+            else:
+                summary.moved += 1
+                summary.items.append(OrganizeItemResult(file_path, target_path, "moved"))
         except Exception as exc:
             summary.errors += 1
             summary.items.append(

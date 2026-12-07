@@ -4,11 +4,22 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from nmpfs.cli import build_parser, handle_organize_library
-from nmpfs.config import AppConfig, find_binary
+from nmpfs.cli import (
+    RemainingPercentColumn,
+    build_parser,
+    compute_progress_percentages,
+    handle_organize_library,
+    run_download_queue,
+)
+from nmpfs.config import AppConfig, find_binary, recommend_concurrent_downloads
 from nmpfs.downloader import build_yt_dlp_command, sanitize_filename
 from nmpfs.metadata import MetadataResolver, TrackInfo, parse_spotify_target
-from nmpfs.organizer import UNKNOWN_ALBUM_DIR, UNKNOWN_ARTIST_DIR, organize_downloaded_files
+from nmpfs.organizer import (
+    UNKNOWN_ALBUM_DIR,
+    UNKNOWN_ARTIST_DIR,
+    organize_downloaded_files,
+    scan_existing_tracks,
+)
 
 
 def test_parse_spotify_urls_and_uris() -> None:
@@ -202,14 +213,47 @@ def test_organize_downloaded_files(tmp_path: Path, monkeypatch) -> None:
     summary = organize_downloaded_files(tmp_path)
 
     assert summary.moved == 2
+    assert summary.overwritten == 1
     assert summary.already_organized == 1
-    assert summary.skipped == 1
+    assert summary.skipped == 0
     assert summary.errors == 0
     assert (tmp_path / "Daft Punk" / "Discovery" / "Daft Punk - One More Time.mp3").is_file()
     assert (tmp_path / "Justice" / UNKNOWN_ALBUM_DIR / "Justice - Genesis.flac").is_file()
-    assert already_file.read_bytes() == b"audio-3"
-    assert collision_file.is_file()
+    assert already_file.read_bytes() == b"duplicate"
+    assert not collision_file.exists()
     assert notes_file.is_file()
+
+
+def test_scan_existing_tracks(tmp_path: Path, monkeypatch) -> None:
+    sub_dir = tmp_path / "Daft Punk" / "Discovery"
+    sub_dir.mkdir(parents=True)
+    tagged_song = sub_dir / "track01.mp3"
+    tagged_song.write_bytes(b"audio-1")
+
+    flat_song = tmp_path / "Artist_ X - Song_.flac"
+    flat_song.write_bytes(b"audio-2")
+
+    other_artist_song = tmp_path / "Artist B - Hello.mp3"
+    other_artist_song.write_bytes(b"audio-3")
+
+    fake_tags = {
+        tagged_song.resolve(): {"artist": ["Daft Punk"], "title": ["One More Time"]},
+    }
+    monkeypatch.setattr("nmpfs.organizer.mutagen.File", lambda p, easy=True: fake_tags.get(Path(p).resolve()))
+
+    tracks = [
+        TrackInfo(title="One More Time", artist="Daft Punk", album="Discovery"),
+        TrackInfo(title="Song?", artist="Artist: X"),
+        TrackInfo(title="Hello", artist="Artist A"),
+        TrackInfo(title="New Song", artist="Daft Punk"),
+    ]
+
+    pending, existing = scan_existing_tracks(tracks, tmp_path)
+
+    assert [t.title for t in pending] == ["Hello", "New Song"]
+    assert [t.title for t, _ in existing] == ["One More Time", "Song?"]
+    assert existing[0][1] == tagged_song
+    assert existing[1][1] == flat_song
 
 
 def test_cli_handle_organize_library_option_3(tmp_path: Path, monkeypatch) -> None:
@@ -228,3 +272,87 @@ def test_cli_handle_organize_library_option_3(tmp_path: Path, monkeypatch) -> No
     assert cfg.organize_by_artist_album is True
     assert saved["called"] is True
     assert (tmp_path / "Muse" / "Absolution" / "Muse - Hysteria.mp3").is_file()
+
+
+def test_remaining_percent_column_and_queue_progress(tmp_path: Path, monkeypatch) -> None:
+    assert compute_progress_percentages(25, 100) == (25.0, 75.0)
+    assert compute_progress_percentages(0, 0) == (0.0, 100.0)
+    assert compute_progress_percentages(120, 100) == (100.0, 0.0)
+
+    class _FakeTask:
+        completed = 3
+        total = 10
+
+    rendered = RemainingPercentColumn().render(_FakeTask()).plain  # type: ignore[arg-type]
+    assert "30.0% completado" in rendered
+    assert "70.0% faltante" in rendered
+
+    from nmpfs.downloader import DownloadResult
+
+    cfg = AppConfig(output_dir=str(tmp_path))
+    tracks = [TrackInfo(title=f"Track {i}", artist="Artist") for i in range(5)]
+    monkeypatch.setattr(
+        "nmpfs.cli.AudioDownloader.download_track",
+        lambda self, tr, on_progress=None: DownloadResult(track=tr, success=True, file_path=tmp_path / f"{tr.title}.mp3"),
+    )
+    results = run_download_queue(tracks, cfg)
+    assert len(results) == 5
+    assert all(r.success for r in results)
+
+
+def test_concurrent_download_queue_and_flags(tmp_path: Path, monkeypatch) -> None:
+    import threading
+    import time
+    from nmpfs.downloader import DownloadResult
+
+    parser = build_parser()
+    args = parser.parse_args(["https://open.spotify.com/track/abc123", "-j", "6"])
+    assert args.jobs == 6
+
+    cfg_path = tmp_path / "cfg.json"
+    cfg_path.write_text('{"concurrent_downloads": 0}', encoding="utf-8")
+    loaded = AppConfig.load(cfg_path)
+    assert loaded.concurrent_downloads == 1
+
+    cfg = AppConfig(output_dir=str(tmp_path), concurrent_downloads=4)
+    cmd = build_yt_dlp_command(TrackInfo(title="Song", artist="Artist"), cfg, "yt-dlp", None)
+    assert cmd[cmd.index("--concurrent-fragments") + 1] == "4"
+
+    lock = threading.Lock()
+    state = {"active": 0, "peak": 0}
+
+    def _slow_download(self, tr, on_progress=None):
+        with lock:
+            state["active"] += 1
+            state["peak"] = max(state["peak"], state["active"])
+        time.sleep(0.05)
+        with lock:
+            state["active"] -= 1
+        return DownloadResult(track=tr, success=True, file_path=tmp_path / f"{tr.title}.mp3")
+
+    monkeypatch.setattr("nmpfs.cli.AudioDownloader.download_track", _slow_download)
+    tracks = [TrackInfo(title=f"Track {i}", artist="Artist") for i in range(6)]
+    results = run_download_queue(tracks, cfg)
+
+    assert state["peak"] > 1
+    assert [r.track.title for r in results] == [f"Track {i}" for i in range(6)]
+
+
+def test_recommend_concurrent_downloads_limits(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("nmpfs.config.os.cpu_count", lambda: 16)
+    monkeypatch.setattr("nmpfs.config._get_memory_gb", lambda: (32.0, 20.0))
+    monkeypatch.setattr("nmpfs.config._get_free_disk_gb", lambda _: 100.0)
+    rep_high = recommend_concurrent_downloads(tmp_path)
+    assert rep_high.recommended_downloads == 8
+
+    monkeypatch.setattr("nmpfs.config.os.cpu_count", lambda: 8)
+    monkeypatch.setattr("nmpfs.config._get_memory_gb", lambda: (4.0, 1.9))
+    monkeypatch.setattr("nmpfs.config._get_free_disk_gb", lambda _: 20.0)
+    rep_low_ram = recommend_concurrent_downloads(tmp_path)
+    assert rep_low_ram.recommended_downloads == 1
+
+    monkeypatch.setattr("nmpfs.config.os.cpu_count", lambda: 8)
+    monkeypatch.setattr("nmpfs.config._get_memory_gb", lambda: (16.0, 10.0))
+    monkeypatch.setattr("nmpfs.config._get_free_disk_gb", lambda _: 0.3)
+    rep_low_disk = recommend_concurrent_downloads(tmp_path)
+    assert rep_low_disk.recommended_downloads == 1

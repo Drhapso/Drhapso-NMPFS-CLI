@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import shutil
@@ -55,7 +56,7 @@ class AppConfig:
     embed_metadata: bool = True
     embed_cover: bool = True
     organize_by_artist_album: bool = False
-    concurrent_downloads: int = 2
+    concurrent_downloads: int = 4
     spotify_client_id: str = ""
     spotify_client_secret: str = ""
     spotify_refresh_token: str = ""
@@ -88,6 +89,129 @@ class AppConfig:
             cfg = cls(**filtered)
             if cfg.audio_format not in SUPPORTED_FORMATS:
                 cfg.audio_format = "mp3"
+            try:
+                cfg.concurrent_downloads = max(1, int(cfg.concurrent_downloads))
+            except (TypeError, ValueError):
+                cfg.concurrent_downloads = 4
             return cfg
         except (OSError, json.JSONDecodeError, TypeError):
             return cls()
+
+
+@dataclass
+class SystemCapacityReport:
+    """Análisis de hardware del equipo y recomendación de descargas simultáneas."""
+
+    cpu_count: int
+    total_ram_gb: Optional[float]
+    available_ram_gb: Optional[float]
+    free_disk_gb: Optional[float]
+    recommended_downloads: int
+    reason: str
+
+
+def _get_memory_gb() -> tuple[Optional[float], Optional[float]]:
+    """Obtiene (ram_total_gb, ram_disponible_gb) usando APIs nativas del SO."""
+    if os.name == "nt":
+        try:
+            class _MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = _MEMORYSTATUSEX()
+            stat.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):  # type: ignore[attr-defined]
+                gib = 1024**3
+                return stat.ullTotalPhys / gib, stat.ullAvailPhys / gib
+        except Exception:
+            pass
+
+    meminfo = Path("/proc/meminfo")
+    if meminfo.is_file():
+        try:
+            values: dict[str, int] = {}
+            for line in meminfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if ":" not in line:
+                    continue
+                key, rest = line.split(":", 1)
+                parts = rest.strip().split()
+                if parts and parts[0].isdigit():
+                    values[key] = int(parts[0])
+            total_kb = values.get("MemTotal")
+            avail_kb = values.get("MemAvailable") or values.get("MemFree")
+            kib_in_gib = 1024 * 1024
+            return (
+                total_kb / kib_in_gib if total_kb else None,
+                avail_kb / kib_in_gib if avail_kb else None,
+            )
+        except Exception:
+            pass
+
+    return None, None
+
+
+def _get_free_disk_gb(target_dir: Optional[Path]) -> Optional[float]:
+    path = target_dir or Path.home()
+    while not path.exists() and path.parent != path:
+        path = path.parent
+    try:
+        usage = shutil.disk_usage(path)
+        return usage.free / (1024**3)
+    except OSError:
+        return None
+
+
+def recommend_concurrent_downloads(output_dir: Optional[Path] = None) -> SystemCapacityReport:
+    """Analiza CPU, RAM disponible y disco para recomendar descargas simultáneas sin saturar el equipo."""
+    cpu_count = max(1, os.cpu_count() or 1)
+    total_ram_gb, available_ram_gb = _get_memory_gb()
+    free_disk_gb = _get_free_disk_gb(output_dir)
+
+    if cpu_count <= 2:
+        cpu_limit = 1
+    elif cpu_count <= 4:
+        cpu_limit = 2
+    else:
+        cpu_limit = min(8, cpu_count // 2)
+
+    ram_limit = 8
+    if available_ram_gb is not None:
+        ram_limit = 1 if available_ram_gb <= 1.5 else max(1, int((available_ram_gb - 1.5) / 0.4))
+    elif total_ram_gb is not None:
+        ram_limit = max(1, int((total_ram_gb * 0.5) / 0.4))
+
+    disk_limit = 8
+    if free_disk_gb is not None:
+        if free_disk_gb < 0.5:
+            disk_limit = 1
+        elif free_disk_gb < 2.0:
+            disk_limit = 2
+
+    recommended = max(1, min(cpu_limit, ram_limit, disk_limit, 8))
+
+    if recommended == disk_limit and free_disk_gb is not None and free_disk_gb < 2.0:
+        reason = "Limitado por poco espacio libre en disco."
+    elif recommended == ram_limit and available_ram_gb is not None and ram_limit < cpu_limit:
+        reason = "Limitado por la memoria RAM disponible actualmente."
+    elif recommended == 8:
+        reason = "Tope óptimo de 8 hilos para evitar saturar red/CPU y bloqueos por tasa."
+    else:
+        reason = "Equilibrio calculado según núcleos CPU y RAM disponible sin saturar el sistema."
+
+    return SystemCapacityReport(
+        cpu_count=cpu_count,
+        total_ram_gb=total_ram_gb,
+        available_ram_gb=available_ram_gb,
+        free_disk_gb=free_disk_gb,
+        recommended_downloads=recommended,
+        reason=reason,
+    )

@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import threading
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Optional
@@ -15,16 +17,25 @@ from rich import box
 from rich.align import Align
 from rich.console import Console
 from rich.panel import Panel
-from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
+from rich.progress import (
+    BarColumn,
+    Progress,
+    ProgressColumn,
+    SpinnerColumn,
+    Task,
+    TextColumn,
+    TimeElapsedColumn,
+    TimeRemainingColumn,
+)
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
 from rich.text import Text
 
 from . import __version__
-from .config import SUPPORTED_FORMATS, AppConfig
+from .config import SUPPORTED_FORMATS, AppConfig, recommend_concurrent_downloads
 from .downloader import AudioDownloader, DownloadResult
 from .metadata import MetadataResolver, TrackInfo
-from .organizer import organize_downloaded_files
+from .organizer import organize_downloaded_files, scan_existing_tracks
 
 console = Console()
 
@@ -92,7 +103,8 @@ def print_header(config: AppConfig) -> None:
     status.add_row(
         f"[bold]Salida:[/bold] [dim]{config.output_dir}[/dim]",
         f"[bold]Tags ID3:[/bold] {'Sí' if config.embed_metadata else 'No'}  "
-        f"[bold]Carátula:[/bold] {'Sí' if config.embed_cover else 'No'}",
+        f"[bold]Carátula:[/bold] {'Sí' if config.embed_cover else 'No'}  "
+        f"[bold]Hilos:[/bold] [cyan]{config.concurrent_downloads}[/cyan]",
         f"[bold]Organización:[/bold] {'[green]Artista/Álbum[/green]' if config.organize_by_artist_album else '[dim]Carpeta plana[/dim]'}",
     )
     console.print(Panel(status, title="[bold cyan]Estado actual[/bold cyan]", border_style="cyan"))
@@ -159,30 +171,105 @@ def show_tracks_preview(tracks: list[TrackInfo]) -> None:
     console.print(preview)
 
 
+def _filter_existing_before_download(tracks: list[TrackInfo], config: AppConfig) -> list[TrackInfo]:
+    base_dir = Path(config.output_dir)
+    with console.status("[bold yellow]Escaneando descargas existentes...[/bold yellow]", spinner="dots"):
+        pending, existing = scan_existing_tracks(tracks, base_dir)
+
+    if existing:
+        skipped_table = Table(
+            title=f"[bold yellow]Omitidas por ya existir ({len(existing)})[/bold yellow]",
+            box=box.SIMPLE,
+            expand=True,
+        )
+        skipped_table.add_column("Pista", style="white")
+        skipped_table.add_column("Archivo encontrado", style="dim")
+        for tr, path in existing[:15]:
+            rel = path.relative_to(base_dir) if path.is_relative_to(base_dir) else path
+            skipped_table.add_row(tr.display_name, str(rel))
+        if len(existing) > 15:
+            skipped_table.add_row(f"+ {len(existing) - 15} pistas más", "")
+        console.print(skipped_table)
+
+    return pending
+
+
+def compute_progress_percentages(completed: float, total: Optional[float]) -> tuple[float, float]:
+    """Calcula (porcentaje_completado, porcentaje_faltante) acotados entre 0 y 100."""
+    if not total or total <= 0:
+        return 0.0, 100.0
+    pct = max(0.0, min(100.0, (completed / total) * 100.0))
+    return pct, max(0.0, 100.0 - pct)
+
+
+class RemainingPercentColumn(ProgressColumn):
+    """Muestra el porcentaje completado y el porcentaje faltante en la barra de progreso."""
+
+    def render(self, task: Task) -> Text:
+        completed_pct, remaining_pct = compute_progress_percentages(task.completed, task.total)
+        return Text.assemble(
+            (f"{completed_pct:>5.1f}%", "bold green"),
+            (" completado", "dim"),
+            (" | ", "dim"),
+            (f"{remaining_pct:>5.1f}%", "bold yellow"),
+            (" faltante", "dim"),
+        )
+
+
 def run_download_queue(tracks: list[TrackInfo], config: AppConfig) -> list[DownloadResult]:
     downloader = AudioDownloader(config)
-    results: list[DownloadResult] = []
+    total = len(tracks)
+    ordered_results: list[Optional[DownloadResult]] = [None] * total
+    max_workers = max(1, min(int(config.concurrent_downloads or 1), max(1, total)))
+    counter_lock = threading.Lock()
+    completed_count = 0
 
     with Progress(
         SpinnerColumn(style="#f59e0b"),
         TextColumn("[bold blue]{task.description}"),
         BarColumn(bar_width=32, complete_style="green", finished_style="bold green"),
-        TextColumn("[progress.percentage]{task.percentage:>5.1f}%"),
+        RemainingPercentColumn(),
         TimeElapsedColumn(),
+        TimeRemainingColumn(),
         console=console,
     ) as progress:
-        overall = progress.add_task(f"[white]Cola total ({len(tracks)})", total=len(tracks))
-        for idx, track in enumerate(tracks, start=1):
-            label = f"[{idx}/{len(tracks)}] {track.display_name[:42]}"
+        overall = progress.add_task(
+            f"[white]Cola total (0/{total} • faltan {total} • {max_workers} hilos)",
+            total=total,
+        )
+
+        def _download_one(idx: int, track: TrackInfo) -> tuple[int, DownloadResult]:
+            label = f"[{idx + 1}/{total}] {track.display_name[:42]}"
             track_task = progress.add_task(label, total=100.0)
 
             def _cb(pct: float, status: str) -> None:
                 progress.update(track_task, completed=pct, description=f"{label} • {status}")
 
-            res = downloader.download_track(track, on_progress=_cb)
-            results.append(res)
-            progress.update(track_task, completed=100.0)
-            progress.advance(overall, 1)
+            try:
+                res = downloader.download_track(track, on_progress=_cb)
+            finally:
+                progress.remove_task(track_task)
+            return idx, res
+
+        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            futures = [
+                executor.submit(_download_one, idx, track)
+                for idx, track in enumerate(tracks)
+            ]
+            for fut in as_completed(futures):
+                idx, res = fut.result()
+                ordered_results[idx] = res
+                with counter_lock:
+                    completed_count += 1
+                    done = completed_count
+                remaining = total - done
+                progress.advance(overall, 1)
+                progress.update(
+                    overall,
+                    description=f"[white]Cola total ({done}/{total} • faltan {remaining} • {max_workers} hilos)",
+                )
+
+    results = [r for r in ordered_results if r is not None]
 
     ok_count = sum(1 for r in results if r.success)
     fail_count = len(results) - ok_count
@@ -252,6 +339,11 @@ def handle_single_or_playlist(
         console.print("[yellow]No se encontraron pistas para esa entrada.[/yellow]")
         return
 
+    tracks = _filter_existing_before_download(tracks, config)
+    if not tracks:
+        console.print("[green]Todas las pistas ya existen en la carpeta de descargas. Nada que descargar.[/green]")
+        return
+
     show_tracks_preview(tracks)
     if auto_confirm or Confirm.ask("¿Iniciar descarga? (n = volver al menú)", default=True):
         run_download_queue(tracks, config)
@@ -306,6 +398,11 @@ def handle_batch_file(
         console.print("[yellow]No se resolvieron pistas válidas.[/yellow]")
         return
 
+    all_tracks = _filter_existing_before_download(all_tracks, config)
+    if not all_tracks:
+        console.print("[green]Todas las pistas ya existen en la carpeta de descargas. Nada que descargar.[/green]")
+        return
+
     show_tracks_preview(all_tracks)
     if auto_confirm or Confirm.ask(f"¿Descargar {len(all_tracks)} pistas? (n = volver al menú)", default=True):
         run_download_queue(all_tracks, config)
@@ -344,6 +441,35 @@ def handle_output_settings(config: AppConfig) -> None:
         config.output_dir = str(Path(out_dir).expanduser())
     config.embed_metadata = Confirm.ask("¿Incrustar etiquetas ID3/metadatos?", default=config.embed_metadata)
     config.embed_cover = Confirm.ask("¿Incrustar carátula del álbum?", default=config.embed_cover)
+    report = recommend_concurrent_downloads(Path(config.output_dir))
+    ram_info = (
+        f"{report.available_ram_gb:.1f}/{report.total_ram_gb:.1f} GB"
+        if report.available_ram_gb is not None and report.total_ram_gb is not None
+        else "N/D"
+    )
+    disk_info = f"{report.free_disk_gb:.1f} GB" if report.free_disk_gb is not None else "N/D"
+    console.print(
+        Panel(
+            f"[bold]CPU:[/bold] {report.cpu_count} núcleos  |  "
+            f"[bold]RAM libre/total:[/bold] {ram_info}  |  "
+            f"[bold]Disco libre:[/bold] {disk_info}\n"
+            f"[bold green]Recomendado para este equipo:[/bold green] {report.recommended_downloads} descargas simultáneas\n"
+            f"[dim]{report.reason}[/dim]",
+            title="[bold cyan]Análisis del sistema[/bold cyan]",
+            border_style="cyan",
+        )
+    )
+    jobs_raw = Prompt.ask(
+        f"Descargas simultáneas (hilos, 'auto' = {report.recommended_downloads})",
+        default=str(config.concurrent_downloads),
+    ).strip()
+    if jobs_raw.lower() in ("auto", "r", "recomendado"):
+        config.concurrent_downloads = report.recommended_downloads
+    else:
+        try:
+            config.concurrent_downloads = max(1, int(jobs_raw))
+        except ValueError:
+            pass
     config.save()
     console.print("[green]Preferencias guardadas.[/green]")
 
@@ -357,7 +483,7 @@ def _run_organize_existing(config: AppConfig) -> None:
     with console.status("[bold yellow]Analizando y organizando archivos de audio...[/bold yellow]", spinner="dots"):
         summary = organize_downloaded_files(base_dir)
 
-    total = summary.moved + summary.already_organized + summary.skipped + summary.errors
+    total = summary.moved + summary.overwritten + summary.already_organized + summary.skipped + summary.errors
     if total == 0:
         console.print(f"[yellow]No se encontraron archivos de audio en:[/yellow] {base_dir}")
         return
@@ -365,18 +491,19 @@ def _run_organize_existing(config: AppConfig) -> None:
     interesting = [item for item in summary.items if item.status != "already_organized"]
     if interesting:
         table = Table(title="[bold]Resultado de organización[/bold]", box=box.ROUNDED, expand=True)
-        table.add_column("Estado", width=12)
+        table.add_column("Estado", width=13)
         table.add_column("Archivo", style="white")
         table.add_column("Destino / Detalle", style="dim")
 
         status_labels = {
             "moved": "[green]MOVIDO[/green]",
+            "overwritten": "[yellow]SOBRESCRITO[/yellow]",
             "skipped": "[yellow]OMITIDO[/yellow]",
             "error": "[red]ERROR[/red]",
         }
         for item in interesting[:30]:
             rel_src = item.source.relative_to(base_dir) if item.source.is_relative_to(base_dir) else item.source
-            if item.status == "moved" and item.destination is not None:
+            if item.status in ("moved", "overwritten") and item.destination is not None:
                 dest_text = str(item.destination.relative_to(base_dir))
             else:
                 dest_text = item.detail or str(item.destination or "")
@@ -387,6 +514,7 @@ def _run_organize_existing(config: AppConfig) -> None:
 
     console.print(
         f"\n[bold green]Movidos:[/bold green] {summary.moved}  "
+        f"[bold yellow]Sobrescritos:[/bold yellow] {summary.overwritten}  "
         f"[bold cyan]Ya organizados:[/bold cyan] {summary.already_organized}  "
         f"[bold yellow]Omitidos:[/bold yellow] {summary.skipped}  "
         f"[bold red]Errores:[/bold red] {summary.errors}"
@@ -568,6 +696,22 @@ def run_doctor(config: AppConfig) -> None:
         "[green]OK[/green]",
         "Artista/Álbum" if config.organize_by_artist_album else "Carpeta plana",
     )
+    report = recommend_concurrent_downloads(Path(config.output_dir))
+    ram_txt = (
+        f"{report.available_ram_gb:.1f} GB libres / {report.total_ram_gb:.1f} GB"
+        if report.available_ram_gb is not None and report.total_ram_gb is not None
+        else "N/D"
+    )
+    doc.add_row(
+        "Descargas simultáneas",
+        "[green]OK[/green]",
+        f"{config.concurrent_downloads} hilos (recomendado para este equipo: {report.recommended_downloads})",
+    )
+    doc.add_row(
+        "Recursos equipo",
+        "[cyan]INFO[/cyan]",
+        f"{report.cpu_count} núcleos CPU • RAM {ram_txt}",
+    )
     console.print(doc)
 
 
@@ -610,6 +754,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-f", "--format", choices=SUPPORTED_FORMATS, help="Formato de audio de salida")
     parser.add_argument("-q", "--quality", help="Calidad de audio (ej. 0, 320K, 192K)")
     parser.add_argument("-o", "--output", help="Carpeta de salida")
+    parser.add_argument("-j", "--jobs", type=int, help="Número de descargas simultáneas (hilos)")
     parser.add_argument("--no-tags", action="store_true", help="No incrustar metadatos ni carátula")
     parser.add_argument("--doctor", action="store_true", help="Verificar dependencias (yt-dlp/ffmpeg)")
     parser.add_argument("-y", "--yes", action="store_true", help="Confirmar descarga automáticamente")
@@ -628,6 +773,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         config.audio_quality = args.quality
     if args.output:
         config.output_dir = str(Path(args.output).expanduser())
+    if args.jobs:
+        config.concurrent_downloads = max(1, args.jobs)
     if args.no_tags:
         config.embed_metadata = False
         config.embed_cover = False
