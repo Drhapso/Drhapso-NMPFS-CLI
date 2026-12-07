@@ -11,18 +11,6 @@ from pathlib import Path
 from typing import Optional
 
 SUPPORTED_FORMATS = ("mp3", "m4a", "flac", "opus", "wav", "aac", "ogg")
-SUPPORTED_VIDEO_FORMATS = ("mp4", "mkv", "webm", "mov", "avi")
-SUPPORTED_MEDIA_MODES = ("audio", "video", "both")
-SUPPORTED_VIDEO_QUALITIES = ("best", "2160", "1440", "1080", "720", "480", "360")
-SUPPORTED_LOSSLESS_PROFILES = ("auto", "hifi_16_44", "hires_24_48", "hires_24_96", "hires_24_192")
-LOSSLESS_PROFILE_LABELS = {
-    "auto": "Nativo de la fuente (sin reescalar)",
-    "hifi_16_44": "HiFi CD (16-bit / 44.1 kHz)",
-    "hires_24_48": "Hi-Res (24-bit / 48 kHz)",
-    "hires_24_96": "Hi-Res Studio (24-bit / 96 kHz)",
-    "hires_24_192": "Hi-Res Master (24-bit / 192 kHz)",
-}
-SUPPORTED_BROWSERS = ("", "chrome", "chromium", "edge", "firefox", "brave", "opera", "vivaldi")
 DEFAULT_CONFIG_DIR = Path.home() / ".nmpfs"
 DEFAULT_CONFIG_PATH = DEFAULT_CONFIG_DIR / "config.json"
 DEFAULT_OUTPUT_DIR = Path.home() / "Music" / "NMPFS"
@@ -62,18 +50,11 @@ class AppConfig:
     """Preferencias de usuario para Drhapso Download Center NMPFS."""
 
     output_dir: str = field(default_factory=lambda: str(DEFAULT_OUTPUT_DIR))
-    media_mode: str = "audio"  # "audio" | "video" | "both"
     audio_format: str = "mp3"
     audio_quality: str = "0"  # 0 = mejor calidad en yt-dlp
-    lossless_profile: str = "auto"  # auto | hifi_16_44 | hires_24_48 | hires_24_96 | hires_24_192
-    video_format: str = "mp4"
-    video_quality: str = "best"
-    organize_by_artist_album: bool = False  # Opcional, desactivado por defecto
     embed_metadata: bool = True
     embed_cover: bool = True
-    cookies_browser: str = ""  # chrome, edge, firefox, brave, opera
-    cookies_file: str = ""
-    concurrent_downloads: int = 3
+    concurrent_downloads: int = 2
     spotify_client_id: str = ""
     spotify_client_secret: str = ""
     spotify_refresh_token: str = ""
@@ -106,13 +87,6 @@ class AppConfig:
             cfg = cls(**filtered)
             if cfg.audio_format not in SUPPORTED_FORMATS:
                 cfg.audio_format = "mp3"
-            if cfg.lossless_profile not in SUPPORTED_LOSSLESS_PROFILES:
-                cfg.lossless_profile = "auto"
-            if cfg.video_format not in SUPPORTED_VIDEO_FORMATS:
-                cfg.video_format = "mp4"
-            if cfg.media_mode not in SUPPORTED_MEDIA_MODES:
-                cfg.media_mode = "audio"
-            cfg.concurrent_downloads = max(1, min(int(cfg.concurrent_downloads or 3), 8))
             return cfg
         except (OSError, json.JSONDecodeError, TypeError):
             return cls()

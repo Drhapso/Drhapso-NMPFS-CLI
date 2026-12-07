@@ -48,13 +48,11 @@ if ! python3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 9) el
     exit 1
 fi
 
-# 3. Crear o actualizar entorno virtual e instalar NMPFS + yt-dlp actualizado
-echo "[*] Preparando entorno virtual en $VENV_DIR..."
-if [ ! -d "$VENV_DIR" ]; then
-    python3 -m venv "$VENV_DIR"
-fi
+# 3. Crear entorno virtual e instalar NMPFS + yt-dlp actualizado
+echo "[*] Creando entorno virtual en $VENV_DIR..."
+python3 -m venv "$VENV_DIR"
 "$VENV_DIR/bin/python" -m pip install --upgrade pip -q
-"$VENV_DIR/bin/python" -m pip install --upgrade -e "$APP_DIR" yt-dlp -q
+"$VENV_DIR/bin/python" -m pip install -e "$APP_DIR" yt-dlp -q
 
 # 4. Crear comando global en ~/.local/bin/nmpfs
 mkdir -p "$LOCAL_BIN"
