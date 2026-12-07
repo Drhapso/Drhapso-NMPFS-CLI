@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from nmpfs.cli import build_parser
+from nmpfs.cli import build_parser, handle_organize_library
 from nmpfs.config import AppConfig, find_binary
 from nmpfs.downloader import build_yt_dlp_command, sanitize_filename
 from nmpfs.metadata import MetadataResolver, TrackInfo, parse_spotify_target
+from nmpfs.organizer import UNKNOWN_ALBUM_DIR, UNKNOWN_ARTIST_DIR, organize_downloaded_files
 
 
 def test_parse_spotify_urls_and_uris() -> None:
@@ -135,3 +136,95 @@ def test_find_binary_checks_venv_bin(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr("nmpfs.config.sys.executable", str(fake_py))
     monkeypatch.setattr("nmpfs.config.shutil.which", lambda _: None)
     assert find_binary("customtool") == str(fake_tool)
+
+
+def test_config_organize_by_artist_album_roundtrip(tmp_path: Path) -> None:
+    cfg_path = tmp_path / "config.json"
+    cfg = AppConfig(output_dir=str(tmp_path / "out"), organize_by_artist_album=True)
+    cfg.save(cfg_path)
+    loaded = AppConfig.load(cfg_path)
+    assert loaded.organize_by_artist_album is True
+
+
+def test_build_yt_dlp_command_organized_paths(tmp_path: Path) -> None:
+    cfg = AppConfig(output_dir=str(tmp_path), audio_format="mp3", organize_by_artist_album=True)
+
+    track = TrackInfo(title="Instant Crush", artist="Daft Punk", album="Random Access Memories")
+    cmd = build_yt_dlp_command(track, cfg, "yt-dlp.exe", None)
+    out_template = cmd[cmd.index("-o") + 1]
+    assert out_template == str(
+        tmp_path / "Daft Punk" / "Random Access Memories" / "Daft Punk - Instant Crush.%(ext)s"
+    )
+
+    no_album_track = TrackInfo(title="Loose Track", artist="Artist: X")
+    cmd2 = build_yt_dlp_command(no_album_track, cfg, "yt-dlp.exe", None)
+    out_template2 = cmd2[cmd2.index("-o") + 1]
+    assert out_template2 == str(
+        tmp_path / "Artist_ X" / UNKNOWN_ALBUM_DIR / "Artist_ X - Loose Track.%(ext)s"
+    )
+
+    direct_track = TrackInfo(title="https://youtu.be/abc", direct_url="https://youtu.be/abc")
+    cmd3 = build_yt_dlp_command(direct_track, cfg, "yt-dlp.exe", None)
+    out_template3 = cmd3[cmd3.index("-o") + 1]
+    assert out_template3 == str(
+        tmp_path
+        / f"%(artist,uploader|{UNKNOWN_ARTIST_DIR})s"
+        / f"%(album|{UNKNOWN_ALBUM_DIR})s"
+        / "%(title)s.%(ext)s"
+    )
+
+
+def test_organize_downloaded_files(tmp_path: Path, monkeypatch) -> None:
+    tagged_file = tmp_path / "Daft Punk - One More Time.mp3"
+    tagged_file.write_bytes(b"audio-1")
+
+    fallback_file = tmp_path / "Justice - Genesis.flac"
+    fallback_file.write_bytes(b"audio-2")
+
+    already_dir = tmp_path / "Boards of Canada" / "Geogaddi"
+    already_dir.mkdir(parents=True)
+    already_file = already_dir / "Music Is Math.mp3"
+    already_file.write_bytes(b"audio-3")
+
+    collision_file = tmp_path / "Music Is Math.mp3"
+    collision_file.write_bytes(b"duplicate")
+
+    notes_file = tmp_path / "readme.txt"
+    notes_file.write_text("keep me", encoding="utf-8")
+
+    fake_tags = {
+        tagged_file.resolve(): {"artist": ["Daft Punk"], "album": ["Discovery"]},
+        already_file.resolve(): {"artist": ["Boards of Canada"], "album": ["Geogaddi"]},
+        collision_file.resolve(): {"artist": ["Boards of Canada"], "album": ["Geogaddi"]},
+    }
+    monkeypatch.setattr("nmpfs.organizer.mutagen.File", lambda p, easy=True: fake_tags.get(Path(p).resolve()))
+
+    summary = organize_downloaded_files(tmp_path)
+
+    assert summary.moved == 2
+    assert summary.already_organized == 1
+    assert summary.skipped == 1
+    assert summary.errors == 0
+    assert (tmp_path / "Daft Punk" / "Discovery" / "Daft Punk - One More Time.mp3").is_file()
+    assert (tmp_path / "Justice" / UNKNOWN_ALBUM_DIR / "Justice - Genesis.flac").is_file()
+    assert already_file.read_bytes() == b"audio-3"
+    assert collision_file.is_file()
+    assert notes_file.is_file()
+
+
+def test_cli_handle_organize_library_option_3(tmp_path: Path, monkeypatch) -> None:
+    song = tmp_path / "Muse - Hysteria.mp3"
+    song.write_bytes(b"audio")
+    cfg = AppConfig(output_dir=str(tmp_path), organize_by_artist_album=False)
+
+    saved = {"called": False}
+    monkeypatch.setattr(cfg, "save", lambda: saved.__setitem__("called", True))
+    monkeypatch.setattr("nmpfs.cli.clear_screen", lambda: None)
+    monkeypatch.setattr("nmpfs.cli.Prompt.ask", lambda *args, **kwargs: "3")
+    monkeypatch.setattr("nmpfs.organizer.mutagen.File", lambda p, easy=True: {"artist": ["Muse"], "album": ["Absolution"]})
+
+    handle_organize_library(cfg)
+
+    assert cfg.organize_by_artist_album is True
+    assert saved["called"] is True
+    assert (tmp_path / "Muse" / "Absolution" / "Muse - Hysteria.mp3").is_file()

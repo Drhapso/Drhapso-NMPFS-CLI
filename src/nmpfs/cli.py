@@ -24,6 +24,7 @@ from . import __version__
 from .config import SUPPORTED_FORMATS, AppConfig
 from .downloader import AudioDownloader, DownloadResult
 from .metadata import MetadataResolver, TrackInfo
+from .organizer import organize_downloaded_files
 
 console = Console()
 
@@ -92,7 +93,7 @@ def print_header(config: AppConfig) -> None:
         f"[bold]Salida:[/bold] [dim]{config.output_dir}[/dim]",
         f"[bold]Tags ID3:[/bold] {'Sí' if config.embed_metadata else 'No'}  "
         f"[bold]Carátula:[/bold] {'Sí' if config.embed_cover else 'No'}",
-        "",
+        f"[bold]Organización:[/bold] {'[green]Artista/Álbum[/green]' if config.organize_by_artist_album else '[dim]Carpeta plana[/dim]'}",
     )
     console.print(Panel(status, title="[bold cyan]Estado actual[/bold cyan]", border_style="cyan"))
 
@@ -115,12 +116,13 @@ def print_menu() -> str:
     table.add_row("4", "Carpeta y metadatos", "Cambiar ruta de salida, tags ID3 y carátula")
     table.add_row("5", "Credenciales Spotify", "Configurar Client ID/Secret opcionales")
     table.add_row("6", "Diagnóstico", "Verificar rutas de yt-dlp, ffmpeg y configuración")
+    table.add_row("7", "Organizar biblioteca", "Organizar descargas actuales y futuras por Artista/Álbum")
     table.add_row("0", "Salir", "Cerrar Drhapso Download Center NMPFS")
 
     console.print(table)
     return Prompt.ask(
         "\n[bold yellow]Selecciona una opción[/bold yellow]",
-        choices=["0", "1", "2", "3", "4", "5", "6"],
+        choices=["0", "1", "2", "3", "4", "5", "6", "7"],
         default="1",
     )
 
@@ -346,6 +348,100 @@ def handle_output_settings(config: AppConfig) -> None:
     console.print("[green]Preferencias guardadas.[/green]")
 
 
+def _run_organize_existing(config: AppConfig) -> None:
+    base_dir = Path(config.output_dir)
+    if not base_dir.is_dir():
+        console.print(f"[yellow]La carpeta de salida no existe aún:[/yellow] {base_dir}")
+        return
+
+    with console.status("[bold yellow]Analizando y organizando archivos de audio...[/bold yellow]", spinner="dots"):
+        summary = organize_downloaded_files(base_dir)
+
+    total = summary.moved + summary.already_organized + summary.skipped + summary.errors
+    if total == 0:
+        console.print(f"[yellow]No se encontraron archivos de audio en:[/yellow] {base_dir}")
+        return
+
+    interesting = [item for item in summary.items if item.status != "already_organized"]
+    if interesting:
+        table = Table(title="[bold]Resultado de organización[/bold]", box=box.ROUNDED, expand=True)
+        table.add_column("Estado", width=12)
+        table.add_column("Archivo", style="white")
+        table.add_column("Destino / Detalle", style="dim")
+
+        status_labels = {
+            "moved": "[green]MOVIDO[/green]",
+            "skipped": "[yellow]OMITIDO[/yellow]",
+            "error": "[red]ERROR[/red]",
+        }
+        for item in interesting[:30]:
+            rel_src = item.source.relative_to(base_dir) if item.source.is_relative_to(base_dir) else item.source
+            if item.status == "moved" and item.destination is not None:
+                dest_text = str(item.destination.relative_to(base_dir))
+            else:
+                dest_text = item.detail or str(item.destination or "")
+            table.add_row(status_labels.get(item.status, item.status), str(rel_src), dest_text)
+        if len(interesting) > 30:
+            table.add_row("...", f"+ {len(interesting) - 30} archivos más", "")
+        console.print(table)
+
+    console.print(
+        f"\n[bold green]Movidos:[/bold green] {summary.moved}  "
+        f"[bold cyan]Ya organizados:[/bold cyan] {summary.already_organized}  "
+        f"[bold yellow]Omitidos:[/bold yellow] {summary.skipped}  "
+        f"[bold red]Errores:[/bold red] {summary.errors}"
+    )
+
+
+def handle_organize_library(config: AppConfig) -> None:
+    print_sub_header("NMPFS • Organizar biblioteca (Artista / Álbum)")
+    mode_label = (
+        "[bold green]Activada (Artista/Álbum)[/bold green]"
+        if config.organize_by_artist_album
+        else "[yellow]Desactivada (carpeta plana)[/yellow]"
+    )
+    console.print(
+        Panel(
+            f"[bold]Carpeta de salida:[/bold] {config.output_dir}\n"
+            f"[bold]Descargas futuras:[/bold] {mode_label}",
+            border_style="cyan",
+        )
+    )
+
+    options = Table(box=box.ROUNDED, show_header=False, expand=True)
+    options.add_column("Opción", style="bold yellow", width=6, justify="center")
+    options.add_column("Acción", style="bold white")
+    options.add_row("1", "Activar o desactivar organización automática en descargas futuras")
+    options.add_row("2", "Organizar ahora los archivos ya descargados (Artista/Álbum)")
+    options.add_row("3", "Activar para descargas futuras y organizar archivos existentes ahora")
+    options.add_row("0", "Volver al menú principal")
+    console.print(options)
+
+    sub = Prompt.ask(
+        "\n[bold yellow]Elige una acción[/bold yellow]",
+        choices=["0", "1", "2", "3"],
+        default="3",
+    )
+    if sub == "0":
+        return
+
+    if sub == "1":
+        config.organize_by_artist_album = Confirm.ask(
+            "¿Organizar automáticamente las descargas futuras en Artista/Álbum?",
+            default=not config.organize_by_artist_album,
+        )
+        config.save()
+        estado = "activada" if config.organize_by_artist_album else "desactivada"
+        console.print(f"[green]Organización automática {estado} y guardada.[/green]")
+    elif sub == "2":
+        _run_organize_existing(config)
+    elif sub == "3":
+        config.organize_by_artist_album = True
+        config.save()
+        console.print("[green]Organización automática activada para descargas futuras.[/green]")
+        _run_organize_existing(config)
+
+
 def _run_spotify_pkce_login(client_id: str) -> Optional[str]:
     """Abre el navegador para OAuth2 PKCE y captura el callback en 127.0.0.1:8888."""
     redirect_uri = "http://127.0.0.1:8888/callback"
@@ -467,6 +563,11 @@ def run_doctor(config: AppConfig) -> None:
     doc.add_row("yt-dlp", "[green]OK[/green]" if yt else "[red]FALTA[/red]", yt or yt_hint)
     doc.add_row("ffmpeg", "[green]OK[/green]" if ff else "[red]FALTA[/red]", ff or ff_hint)
     doc.add_row("Carpeta salida", "[green]OK[/green]", config.output_dir)
+    doc.add_row(
+        "Organización",
+        "[green]OK[/green]",
+        "Artista/Álbum" if config.organize_by_artist_album else "Carpeta plana",
+    )
     console.print(doc)
 
 
@@ -493,6 +594,8 @@ def interactive_loop(config: AppConfig) -> int:
         elif choice == "6":
             print_sub_header("NMPFS • Diagnóstico del sistema", "Presiona Enter para volver al menú principal")
             run_doctor(config)
+        elif choice == "7":
+            handle_organize_library(config)
 
         Prompt.ask("\n[bold yellow][Enter][/bold yellow] [dim]Limpiar pantalla y volver al menú principal[/dim]", default="")
 

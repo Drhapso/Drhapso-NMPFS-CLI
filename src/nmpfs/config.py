@@ -54,6 +54,7 @@ class AppConfig:
     audio_quality: str = "0"  # 0 = mejor calidad en yt-dlp
     embed_metadata: bool = True
     embed_cover: bool = True
+    organize_by_artist_album: bool = False
     concurrent_downloads: int = 2
     spotify_client_id: str = ""
     spotify_client_secret: str = ""

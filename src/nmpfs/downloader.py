@@ -17,6 +17,7 @@ from mutagen.mp4 import MP4, MP4Cover
 
 from .config import AppConfig
 from .metadata import DEFAULT_HEADERS, TrackInfo
+from .organizer import UNKNOWN_ALBUM_DIR, UNKNOWN_ARTIST_DIR, resolve_track_output_dir
 
 PROGRESS_RE = re.compile(r"\[download\]\s+(\d+(?:\.\d+)?)%")
 INVALID_FILENAME_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -46,14 +47,24 @@ def build_yt_dlp_command(
     ffmpeg_bin: Optional[str],
 ) -> list[str]:
     """Construye el comando yt-dlp equivalente al flujo de SpotifyBee."""
-    out_dir = Path(config.output_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    if track.direct_url:
-        template = str(out_dir / "%(title)s.%(ext)s")
+    base_dir = Path(config.output_dir)
+    if config.organize_by_artist_album and track.direct_url and not track.artist and not track.album:
+        base_dir.mkdir(parents=True, exist_ok=True)
+        template = str(
+            base_dir
+            / f"%(artist,uploader|{UNKNOWN_ARTIST_DIR})s"
+            / f"%(album|{UNKNOWN_ALBUM_DIR})s"
+            / "%(title)s.%(ext)s"
+        )
     else:
-        safe_name = sanitize_filename(track.display_name)
-        template = str(out_dir / f"{safe_name}.%(ext)s")
+        target_dir = (
+            resolve_track_output_dir(base_dir, track.artist, track.album)
+            if config.organize_by_artist_album
+            else base_dir
+        )
+        target_dir.mkdir(parents=True, exist_ok=True)
+        filename = "%(title)s.%(ext)s" if track.direct_url else f"{sanitize_filename(track.display_name)}.%(ext)s"
+        template = str(target_dir / filename)
 
     cmd = [
         yt_dlp_bin,
