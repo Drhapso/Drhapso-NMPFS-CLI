@@ -6,14 +6,26 @@ from pathlib import Path
 
 from nmpfs.cli import (
     RemainingPercentColumn,
+    _parse_selection,
+    _prompt_pre_download_config,
     build_parser,
     compute_progress_percentages,
+    handle_discography,
+    handle_internal_search,
     handle_organize_library,
     run_download_queue,
 )
 from nmpfs.config import AppConfig, find_binary, recommend_concurrent_downloads
-from nmpfs.downloader import build_yt_dlp_command, sanitize_filename
-from nmpfs.metadata import MetadataResolver, TrackInfo, parse_spotify_target
+from nmpfs.discography import AlbumRelease, ArtistCandidate
+from nmpfs.downloader import build_video_yt_dlp_command, build_yt_dlp_command, sanitize_filename
+from nmpfs.metadata import (
+    MetadataResolver,
+    TrackInfo,
+    filter_tracks_by_artist,
+    filter_tracks_by_genre,
+    parse_spotify_target,
+)
+from nmpfs.search import SearchResult
 from nmpfs.organizer import (
     UNKNOWN_ALBUM_DIR,
     UNKNOWN_ARTIST_DIR,
@@ -356,3 +368,94 @@ def test_recommend_concurrent_downloads_limits(tmp_path: Path, monkeypatch) -> N
     monkeypatch.setattr("nmpfs.config._get_free_disk_gb", lambda _: 0.3)
     rep_low_disk = recommend_concurrent_downloads(tmp_path)
     assert rep_low_disk.recommended_downloads == 1
+
+
+def test_artist_genre_filters_and_selection_parser() -> None:
+    tracks = [
+        TrackInfo(title="One More Time", artist="Daft Punk", genres=["electronic", "french house"]),
+        TrackInfo(title="Hysteria", artist="Muse", genres=["alternative rock"]),
+        TrackInfo(title="Starlight", artist="Muse", genres=["rock"]),
+    ]
+    assert [t.title for t in filter_tracks_by_artist(tracks, "muse")] == ["Hysteria", "Starlight"]
+    assert [t.title for t in filter_tracks_by_genre(tracks, "house")] == ["One More Time"]
+    assert _parse_selection("1,3-4", 5) == [0, 2, 3]
+    assert _parse_selection("all", 3) == [0, 1, 2]
+
+
+def test_internal_search_and_discography_handlers(tmp_path: Path, monkeypatch) -> None:
+    from nmpfs.downloader import DownloadResult
+
+    parser = build_parser()
+    args = parser.parse_args(["-s", "synthwave", "-a", "Daft Punk"])
+    assert args.search == "synthwave"
+    assert args.artist == "Daft Punk"
+
+    cfg = AppConfig(output_dir=str(tmp_path))
+    monkeypatch.setattr(
+        "nmpfs.cli.MediaSearcher.search_all",
+        lambda self, q, limit_per_platform=5: [
+            SearchResult(platform="YouTube", title="Resonance", artist="HOME", url="https://youtu.be/1")
+        ],
+    )
+    downloaded: list[str] = []
+    monkeypatch.setattr(
+        "nmpfs.cli.AudioDownloader.download_track",
+        lambda self, tr, on_progress=None: downloaded.append(tr.title)
+        or DownloadResult(track=tr, success=True, file_path=tmp_path / f"{tr.title}.mp3"),
+    )
+    handle_internal_search(cfg, query="synthwave", auto_confirm=True, interactive=False)
+    assert downloaded == ["Resonance"]
+
+    monkeypatch.setattr(
+        "nmpfs.cli.DiscographyIndexer.search_artists",
+        lambda self, name: [ArtistCandidate(id="a1", name="HOME", source="itunes")],
+    )
+    monkeypatch.setattr(
+        "nmpfs.cli.DiscographyIndexer.fetch_discography",
+        lambda self, art: [AlbumRelease(id="rel1", title="Odyssey", release_type="Album", year="2014", source="itunes")],
+    )
+    monkeypatch.setattr(
+        "nmpfs.cli.DiscographyIndexer.fetch_album_tracks",
+        lambda self, art_name, rel: [TrackInfo(title="Pyxis", artist="HOME", album="Odyssey")],
+    )
+    downloaded.clear()
+    handle_discography(cfg, artist_query="HOME", auto_confirm=True, interactive=False)
+    assert downloaded == ["Pyxis"]
+
+
+def test_video_mode_command_and_pre_download_picker(tmp_path: Path, monkeypatch) -> None:
+    parser = build_parser()
+    args = parser.parse_args(["url", "-m", "both", "--video-format", "mkv", "--video-quality", "1080"])
+    assert args.mode == "both"
+    assert args.video_format == "mkv"
+    assert args.video_quality == "1080"
+
+    cfg = AppConfig(
+        output_dir=str(tmp_path),
+        media_mode="video",
+        video_format="mkv",
+        video_quality="1080",
+        organize_by_artist_album=True,
+    )
+    track = TrackInfo(title="Resonance", artist="HOME", album="Odyssey")
+    cmd = build_video_yt_dlp_command(track, cfg, "yt-dlp", None)
+    assert "--merge-output-format" in cmd
+    assert cmd[cmd.index("--merge-output-format") + 1] == "mkv"
+    assert "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best" in cmd
+    assert cmd[cmd.index("-o") + 1] == str(tmp_path / "HOME" / "Odyssey" / "HOME - Resonance.%(ext)s")
+
+    answers = iter(["2", "video", "webm", "540", str(tmp_path / "custom"), "6"])
+    confirms = iter([True, True, False, False, False])
+    monkeypatch.setattr("nmpfs.cli.Prompt.ask", lambda *a, **kw: next(answers))
+    monkeypatch.setattr("nmpfs.cli.Confirm.ask", lambda *a, **kw: next(confirms))
+    base_cfg = AppConfig(output_dir=str(tmp_path), media_mode="audio", audio_format="mp3")
+    chosen = _prompt_pre_download_config(base_cfg)
+    assert chosen is not None
+    assert chosen.media_mode == "video"
+    assert chosen.video_format == "webm"
+    assert chosen.video_quality == "540"
+    assert chosen.output_dir == str(tmp_path / "custom")
+    assert chosen.organize_by_artist_album is True
+    assert chosen.embed_metadata is False
+    assert chosen.concurrent_downloads == 6
+    assert base_cfg.media_mode == "audio"

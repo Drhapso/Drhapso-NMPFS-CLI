@@ -10,7 +10,7 @@ from typing import Optional
 
 import mutagen
 
-from .config import SUPPORTED_FORMATS
+from .config import SUPPORTED_FORMATS, SUPPORTED_VIDEO_FORMATS
 from .metadata import TrackInfo
 
 UNKNOWN_ARTIST_DIR = "Artista desconocido"
@@ -124,7 +124,7 @@ def scan_existing_tracks(
     if not base_dir.is_dir():
         return list(tracks), []
 
-    audio_exts = {f".{ext.lower()}" for ext in SUPPORTED_FORMATS}
+    audio_exts = {f".{ext.lower()}" for ext in (*SUPPORTED_FORMATS, *SUPPORTED_VIDEO_FORMATS)}
     by_stem: dict[str, Path] = {}
     by_artist_title: dict[tuple[str, str], Path] = {}
 
@@ -179,7 +179,7 @@ def organize_downloaded_files(base_dir: Path) -> OrganizeSummary:
     if not base_dir.is_dir():
         return summary
 
-    audio_exts = {f".{ext.lower()}" for ext in SUPPORTED_FORMATS}
+    audio_exts = {f".{ext.lower()}" for ext in (*SUPPORTED_FORMATS, *SUPPORTED_VIDEO_FORMATS)}
     candidates = [
         p
         for p in sorted(base_dir.rglob("*"))

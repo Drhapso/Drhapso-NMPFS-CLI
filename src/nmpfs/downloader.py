@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -31,6 +31,7 @@ class DownloadResult:
     track: TrackInfo
     success: bool
     file_path: Optional[Path] = None
+    extra_files: list[Path] = field(default_factory=list)
     error: Optional[str] = None
 
 
@@ -40,46 +41,34 @@ def sanitize_filename(name: str) -> str:
     return cleaned[:160] or "audio_track"
 
 
-def build_yt_dlp_command(
-    track: TrackInfo,
-    config: AppConfig,
-    yt_dlp_bin: str,
-    ffmpeg_bin: Optional[str],
-) -> list[str]:
-    """Construye el comando yt-dlp equivalente al flujo de SpotifyBee."""
+def _output_template(track: TrackInfo, config: AppConfig) -> str:
     base_dir = Path(config.output_dir)
     if config.organize_by_artist_album and track.direct_url and not track.artist and not track.album:
         base_dir.mkdir(parents=True, exist_ok=True)
-        template = str(
+        return str(
             base_dir
             / f"%(artist,uploader|{UNKNOWN_ARTIST_DIR})s"
             / f"%(album|{UNKNOWN_ALBUM_DIR})s"
             / "%(title)s.%(ext)s"
         )
-    else:
-        target_dir = (
-            resolve_track_output_dir(base_dir, track.artist, track.album)
-            if config.organize_by_artist_album
-            else base_dir
-        )
-        target_dir.mkdir(parents=True, exist_ok=True)
-        filename = "%(title)s.%(ext)s" if track.direct_url else f"{sanitize_filename(track.display_name)}.%(ext)s"
-        template = str(target_dir / filename)
+    target_dir = (
+        resolve_track_output_dir(base_dir, track.artist, track.album)
+        if config.organize_by_artist_album
+        else base_dir
+    )
+    target_dir.mkdir(parents=True, exist_ok=True)
+    filename = "%(title)s.%(ext)s" if track.direct_url else f"{sanitize_filename(track.display_name)}.%(ext)s"
+    return str(target_dir / filename)
 
-    cmd = [
+
+def _common_yt_dlp_args(yt_dlp_bin: str, ffmpeg_bin: Optional[str]) -> list[str]:
+    args = [
         yt_dlp_bin,
         "--newline",
         "--progress",
         "--no-warnings",
         "--ignore-config",
         "--force-ipv4",
-        "--extract-audio",
-        "--audio-format",
-        config.audio_format,
-        "--audio-quality",
-        config.audio_quality,
-        "--format",
-        "bestaudio[ext=m4a]/bestaudio/best",
         "--retries",
         "3",
         "--fragment-retries",
@@ -93,16 +82,66 @@ def build_yt_dlp_command(
         "youtube:player_client=android,web",
         "--print",
         f"after_move:{FINAL_FILE_PREFIX}%(filepath)s",
-        "-o",
-        template,
         "--user-agent",
         DEFAULT_HEADERS["User-Agent"],
     ]
-
     if ffmpeg_bin:
-        cmd.extend(["--ffmpeg-location", str(Path(ffmpeg_bin).parent)])
+        args.extend(["--ffmpeg-location", str(Path(ffmpeg_bin).parent)])
+    return args
 
-    cmd.append(track.search_query)
+
+def build_yt_dlp_command(
+    track: TrackInfo,
+    config: AppConfig,
+    yt_dlp_bin: str,
+    ffmpeg_bin: Optional[str],
+) -> list[str]:
+    """Construye el comando yt-dlp para descarga y extracción de audio."""
+    template = _output_template(track, config)
+    cmd = _common_yt_dlp_args(yt_dlp_bin, ffmpeg_bin)
+    cmd.extend(
+        [
+            "--extract-audio",
+            "--audio-format",
+            config.audio_format,
+            "--audio-quality",
+            config.audio_quality,
+            "--format",
+            "bestaudio[ext=m4a]/bestaudio/best",
+            "-o",
+            template,
+            track.search_query,
+        ]
+    )
+    return cmd
+
+
+def build_video_yt_dlp_command(
+    track: TrackInfo,
+    config: AppConfig,
+    yt_dlp_bin: str,
+    ffmpeg_bin: Optional[str],
+) -> list[str]:
+    """Construye el comando yt-dlp para descarga de video en múltiples formatos."""
+    template = _output_template(track, config)
+    if config.video_quality and config.video_quality != "best" and config.video_quality.isdigit():
+        h = config.video_quality
+        fmt_sel = f"bestvideo[height<={h}]+bestaudio/best[height<={h}]/best"
+    else:
+        fmt_sel = "bestvideo+bestaudio/best"
+
+    cmd = _common_yt_dlp_args(yt_dlp_bin, ffmpeg_bin)
+    cmd.extend(
+        [
+            "--format",
+            fmt_sel,
+            "--merge-output-format",
+            config.video_format,
+            "-o",
+            template,
+            track.search_query,
+        ]
+    )
     return cmd
 
 
@@ -203,6 +242,49 @@ class AudioDownloader:
     def __init__(self, config: AppConfig) -> None:
         self.config = config
 
+    def _run_cmd(
+        self,
+        cmd: list[str],
+        post_label: str,
+        on_progress: Optional[Callable[[float, str], None]] = None,
+    ) -> tuple[bool, Optional[Path], Optional[str]]:
+        creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        final_file: Optional[Path] = None
+        last_error_lines: list[str] = []
+
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=creation_flags,
+        )
+        assert proc.stdout is not None
+        for raw_line in proc.stdout:
+            line = raw_line.strip()
+            if not line:
+                continue
+            if line.startswith(FINAL_FILE_PREFIX):
+                candidate = line[len(FINAL_FILE_PREFIX) :].strip()
+                if candidate:
+                    final_file = Path(candidate)
+                continue
+            m = PROGRESS_RE.search(line)
+            if m and on_progress:
+                on_progress(float(m.group(1)), "Descargando...")
+            elif ("[ExtractAudio]" in line or "[Merger]" in line) and on_progress:
+                on_progress(98.0, post_label)
+            elif line.startswith("ERROR:"):
+                last_error_lines.append(line)
+
+        rc = proc.wait()
+        if rc != 0:
+            msg = last_error_lines[-1] if last_error_lines else f"yt-dlp salió con código {rc}"
+            return False, None, msg
+        return True, final_file, None
+
     def download_track(
         self,
         track: TrackInfo,
@@ -217,56 +299,55 @@ class AudioDownloader:
             )
 
         ffmpeg_bin = self.config.resolved_ffmpeg()
-        cmd = build_yt_dlp_command(track, self.config, yt_dlp_bin, ffmpeg_bin)
-
-        creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-        final_file: Optional[Path] = None
-        last_error_lines: list[str] = []
+        mode = self.config.media_mode
+        downloaded_files: list[Path] = []
 
         try:
-            proc = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                creationflags=creation_flags,
-            )
-            assert proc.stdout is not None
-            for raw_line in proc.stdout:
-                line = raw_line.strip()
-                if not line:
-                    continue
-                if line.startswith(FINAL_FILE_PREFIX):
-                    candidate = line[len(FINAL_FILE_PREFIX) :].strip()
-                    if candidate:
-                        final_file = Path(candidate)
-                    continue
-                m = PROGRESS_RE.search(line)
-                if m and on_progress:
-                    on_progress(float(m.group(1)), "Descargando...")
-                elif "[ExtractAudio]" in line and on_progress:
-                    on_progress(98.0, f"Convirtiendo a {self.config.audio_format.upper()}...")
-                elif line.startswith("ERROR:"):
-                    last_error_lines.append(line)
+            if mode in ("audio", "both"):
+                cmd_audio = build_yt_dlp_command(track, self.config, yt_dlp_bin, ffmpeg_bin)
+                ok, audio_file, err = self._run_cmd(
+                    cmd_audio,
+                    f"Convirtiendo a {self.config.audio_format.upper()}...",
+                    on_progress=on_progress,
+                )
+                if not ok:
+                    return DownloadResult(track=track, success=False, error=err)
+                if audio_file:
+                    if audio_file.is_file() and self.config.embed_metadata and not track.direct_url:
+                        if on_progress:
+                            on_progress(99.0, "Incrustando metadatos y carátula...")
+                        try:
+                            embed_tags(audio_file, track, embed_cover=self.config.embed_cover)
+                        except Exception:
+                            pass
+                    downloaded_files.append(audio_file)
 
-            rc = proc.wait()
-            if rc != 0:
-                msg = last_error_lines[-1] if last_error_lines else f"yt-dlp salió con código {rc}"
-                return DownloadResult(track=track, success=False, error=msg)
-
-            if final_file and final_file.is_file() and self.config.embed_metadata and not track.direct_url:
-                if on_progress:
-                    on_progress(99.0, "Incrustando metadatos y carátula...")
-                try:
-                    embed_tags(final_file, track, embed_cover=self.config.embed_cover)
-                except Exception:
-                    pass
+            if mode in ("video", "both"):
+                cmd_video = build_video_yt_dlp_command(track, self.config, yt_dlp_bin, ffmpeg_bin)
+                ok, video_file, err = self._run_cmd(
+                    cmd_video,
+                    f"Uniendo video {self.config.video_format.upper()}...",
+                    on_progress=on_progress,
+                )
+                if not ok:
+                    return DownloadResult(
+                        track=track,
+                        success=False,
+                        file_path=downloaded_files[0] if downloaded_files else None,
+                        extra_files=downloaded_files,
+                        error=err,
+                    )
+                if video_file:
+                    downloaded_files.append(video_file)
 
             if on_progress:
                 on_progress(100.0, "Completado")
-            return DownloadResult(track=track, success=True, file_path=final_file)
+            return DownloadResult(
+                track=track,
+                success=True,
+                file_path=downloaded_files[0] if downloaded_files else None,
+                extra_files=downloaded_files,
+            )
 
         except Exception as exc:
             return DownloadResult(track=track, success=False, error=str(exc))

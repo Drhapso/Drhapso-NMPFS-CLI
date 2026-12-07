@@ -12,6 +12,9 @@ from pathlib import Path
 from typing import Optional
 
 SUPPORTED_FORMATS = ("mp3", "m4a", "flac", "opus", "wav", "aac", "ogg")
+SUPPORTED_VIDEO_FORMATS = ("mp4", "mkv", "webm", "mov", "avi")
+SUPPORTED_MEDIA_MODES = ("audio", "video", "both")
+SUPPORTED_VIDEO_QUALITIES = ("best", "2160", "1440", "1080", "720", "480", "360")
 DEFAULT_CONFIG_DIR = Path.home() / ".nmpfs"
 DEFAULT_CONFIG_PATH = DEFAULT_CONFIG_DIR / "config.json"
 DEFAULT_OUTPUT_DIR = Path.home() / "Music" / "NMPFS"
@@ -51,8 +54,11 @@ class AppConfig:
     """Preferencias de usuario para Drhapso Download Center NMPFS."""
 
     output_dir: str = field(default_factory=lambda: str(DEFAULT_OUTPUT_DIR))
+    media_mode: str = "audio"  # "audio" | "video" | "both"
     audio_format: str = "mp3"
     audio_quality: str = "0"  # 0 = mejor calidad en yt-dlp
+    video_format: str = "mp4"
+    video_quality: str = "best"
     embed_metadata: bool = True
     embed_cover: bool = True
     organize_by_artist_album: bool = False
@@ -89,6 +95,15 @@ class AppConfig:
             cfg = cls(**filtered)
             if cfg.audio_format not in SUPPORTED_FORMATS:
                 cfg.audio_format = "mp3"
+            if cfg.video_format not in SUPPORTED_VIDEO_FORMATS:
+                cfg.video_format = "mp4"
+            if cfg.media_mode not in SUPPORTED_MEDIA_MODES:
+                cfg.media_mode = "audio"
+            vq = str(cfg.video_quality or "").strip().lower()
+            if vq != "best" and not vq.isdigit():
+                cfg.video_quality = "best"
+            else:
+                cfg.video_quality = vq
             try:
                 cfg.concurrent_downloads = max(1, int(cfg.concurrent_downloads))
             except (TypeError, ValueError):

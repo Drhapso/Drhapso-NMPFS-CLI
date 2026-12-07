@@ -7,8 +7,10 @@ import hashlib
 import json
 import re
 import secrets
+import threading
 import time
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
 from typing import Callable, Optional
 from urllib.parse import urlencode
 
@@ -41,6 +43,8 @@ class TrackInfo:
     cover_url: Optional[str] = None
     direct_url: Optional[str] = None
     track_number: Optional[int] = None
+    artist_ids: list[str] = field(default_factory=list)
+    genres: list[str] = field(default_factory=list)
 
     @property
     def search_query(self) -> str:
@@ -476,4 +480,115 @@ class MetadataResolver:
             duration_ms=item.get("duration_ms"),
             cover_url=cover_url or MetadataResolver._first_image(album_obj.get("images")),
             track_number=idx or item.get("track_number"),
+            artist_ids=[a["id"] for a in item.get("artists", []) if isinstance(a, dict) and a.get("id")],
         )
+
+    def enrich_genres(
+        self,
+        tracks: list[TrackInfo],
+        on_status: Optional[Callable[[str], None]] = None,
+    ) -> None:
+        """Enriquece el campo genres de las pistas usando Spotify API o iTunes."""
+        if not tracks:
+            return
+
+        artist_genres_by_id: dict[str, list[str]] = {}
+        unique_ids = list({aid for t in tracks for aid in t.artist_ids if aid})
+        if unique_ids and self.client_id and self.client_secret:
+            try:
+                with httpx.Client(timeout=self.timeout, headers=DEFAULT_HEADERS) as client:
+                    token = self._get_spotify_token(client)
+                    auth = {"Authorization": f"Bearer {token}"}
+                    for start in range(0, len(unique_ids), 50):
+                        batch = unique_ids[start : start + 50]
+                        if on_status:
+                            on_status(
+                                f"Consultando géneros en Spotify ({min(start + 50, len(unique_ids))}/{len(unique_ids)} artistas)..."
+                            )
+                        data = self._api_get(
+                            client,
+                            f"https://api.spotify.com/v1/artists?ids={','.join(batch)}",
+                            auth,
+                        )
+                        for art in data.get("artists") or []:
+                            if isinstance(art, dict) and art.get("id"):
+                                artist_genres_by_id[art["id"]] = [
+                                    str(g).strip() for g in (art.get("genres") or []) if g
+                                ]
+            except Exception:
+                pass
+
+        for t in tracks:
+            if t.artist_ids:
+                gset: list[str] = []
+                for aid in t.artist_ids:
+                    for g in artist_genres_by_id.get(aid, []):
+                        if g not in gset:
+                            gset.append(g)
+                if gset:
+                    t.genres = gset
+
+        missing_artists = list(
+            {
+                t.artist.split(",")[0].strip()
+                for t in tracks
+                if not t.genres and t.artist.strip()
+            }
+        )
+        if missing_artists:
+            artist_genres_by_name: dict[str, list[str]] = {}
+            total_missing = len(missing_artists)
+            lock = threading.Lock()
+            completed = 0
+
+            with httpx.Client(timeout=10.0, headers=DEFAULT_HEADERS) as client:
+                def _lookup_artist(art_name: str) -> tuple[str, Optional[str]]:
+                    try:
+                        r = client.get(
+                            "https://itunes.apple.com/search",
+                            params={"term": art_name, "entity": "musicArtist", "limit": 1},
+                        )
+                        if r.status_code == 200:
+                            res = r.json().get("results") or []
+                            if res and res[0].get("primaryGenreName"):
+                                return art_name.lower(), str(res[0]["primaryGenreName"])
+                    except Exception:
+                        pass
+                    return art_name.lower(), None
+
+                with ThreadPoolExecutor(max_workers=8) as pool:
+                    futures = [pool.submit(_lookup_artist, name) for name in missing_artists]
+                    for fut in as_completed(futures):
+                        key, genre_name = fut.result()
+                        with lock:
+                            completed += 1
+                            if genre_name:
+                                artist_genres_by_name[key] = [genre_name]
+                            if on_status:
+                                on_status(f"Consultando géneros ({completed}/{total_missing} artistas)...")
+
+            for t in tracks:
+                if not t.genres and t.artist.strip():
+                    primary = t.artist.split(",")[0].strip().lower()
+                    if primary in artist_genres_by_name:
+                        t.genres = list(artist_genres_by_name[primary])
+
+
+def filter_tracks_by_artist(tracks: list[TrackInfo], query: str) -> list[TrackInfo]:
+    """Filtra pistas de una lista por nombre de artista (acepta múltiples separados por coma)."""
+    terms = [q.strip().lower() for q in query.split(",") if q.strip()]
+    if not terms:
+        return list(tracks)
+    return [t for t in tracks if any(term in t.artist.lower() for term in terms)]
+
+
+def filter_tracks_by_genre(tracks: list[TrackInfo], query: str) -> list[TrackInfo]:
+    """Filtra pistas de una lista por género musical (acepta múltiples separados por coma)."""
+    terms = [q.strip().lower() for q in query.split(",") if q.strip()]
+    if not terms:
+        return list(tracks)
+    return [
+        t
+        for t in tracks
+        if any(term in g.lower() for g in t.genres for term in terms)
+    ]
