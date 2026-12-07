@@ -1,2 +1,0 @@
-[console_scripts]
-nmsp = nmsp.cli:main
