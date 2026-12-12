@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 from dataclasses import dataclass, field
@@ -43,14 +44,34 @@ class OrganizeSummary:
 def sanitize_dir_name(name: str, fallback: str) -> str:
     """Limpia un nombre de artista o álbum para usarlo como carpeta."""
     cleaned = INVALID_DIR_RE.sub("_", (name or "").strip()).strip(" .")
+    # En Windows, evitar nombres reservados
+    if os.name == "nt":
+        reserved = {"CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+                    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"}
+        upper = cleaned.upper()
+        if upper in reserved or upper.rstrip(".") in reserved:
+            cleaned = "_" + cleaned
     return cleaned[:160] or fallback
+
+
+def _enable_long_paths(path: Path) -> Path:
+    """En Windows, habilita rutas largas (>260 chars) si el SO lo soporta."""
+    if os.name == "nt":
+        try:
+            abs_path = path.resolve()
+            if len(str(abs_path)) > 240:
+                return Path("\\\\?\\" + str(abs_path))
+        except Exception:
+            pass
+    return path
 
 
 def resolve_track_output_dir(base_dir: Path, artist: str = "", album: str = "") -> Path:
     """Calcula la subcarpeta base_dir/Artista/Álbum para una pista."""
+    base_dir = _enable_long_paths(base_dir)
     artist_dir = sanitize_dir_name(artist, UNKNOWN_ARTIST_DIR)
     album_dir = sanitize_dir_name(album, UNKNOWN_ALBUM_DIR)
-    return base_dir / artist_dir / album_dir
+    return _enable_long_paths(base_dir / artist_dir / album_dir)
 
 
 def _first_tag(tags: object, *keys: str) -> str:
@@ -176,6 +197,7 @@ def scan_existing_tracks(
 def organize_downloaded_files(base_dir: Path) -> OrganizeSummary:
     """Reorganiza los archivos de audio existentes en base_dir/Artista/Álbum."""
     summary = OrganizeSummary()
+    base_dir = _enable_long_paths(base_dir)
     if not base_dir.is_dir():
         return summary
 
@@ -191,18 +213,23 @@ def organize_downloaded_files(base_dir: Path) -> OrganizeSummary:
         target_dir = resolve_track_output_dir(base_dir, artist, album)
         target_path = target_dir / file_path.name
 
-        if file_path.resolve() == target_path.resolve():
-            summary.already_organized += 1
-            summary.items.append(
-                OrganizeItemResult(file_path, target_path, "already_organized")
-            )
-            continue
+        try:
+            # Usar resolve() solo para comparación, no para mover
+            if file_path.resolve() == target_path.resolve():
+                summary.already_organized += 1
+                summary.items.append(
+                    OrganizeItemResult(file_path, target_path, "already_organized")
+                )
+                continue
+        except Exception:
+            pass
 
         try:
             target_dir.mkdir(parents=True, exist_ok=True)
             overwritten = target_path.exists()
             if overwritten:
                 target_path.unlink()
+            # En Windows con rutas largas, usar shutil.move con strings
             shutil.move(str(file_path), str(target_path))
             if overwritten:
                 summary.overwritten += 1

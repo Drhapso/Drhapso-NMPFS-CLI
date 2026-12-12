@@ -6,6 +6,7 @@ import ctypes
 import json
 import os
 import shutil
+import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -15,19 +16,50 @@ SUPPORTED_FORMATS = ("mp3", "m4a", "flac", "opus", "wav", "aac", "ogg")
 SUPPORTED_VIDEO_FORMATS = ("mp4", "mkv", "webm", "mov", "avi")
 SUPPORTED_MEDIA_MODES = ("audio", "video", "both")
 SUPPORTED_VIDEO_QUALITIES = ("best", "2160", "1440", "1080", "720", "480", "360")
+
+def _get_default_output_dir() -> Path:
+    """Obtiene la carpeta de salida por defecto compatible con Windows/Linux/macOS."""
+    home = Path.home()
+    if os.name == "nt":
+        # Windows: intentar Music, luego OneDrive/Music, luego Documents/Music
+        candidates = [
+            home / "Music" / "NMPFS",
+            home / "OneDrive" / "Music" / "NMPFS",
+            home / "Documents" / "Music" / "NMPFS",
+            home / "NMPFS",
+        ]
+        for c in candidates:
+            try:
+                c.mkdir(parents=True, exist_ok=True)
+                return c
+            except OSError:
+                continue
+        return home / "NMPFS"
+    else:
+        # Linux/macOS: Music o home
+        music = home / "Music" / "NMPFS"
+        try:
+            music.mkdir(parents=True, exist_ok=True)
+            return music
+        except OSError:
+            return home / "NMPFS"
+
 DEFAULT_CONFIG_DIR = Path.home() / ".nmpfs"
 DEFAULT_CONFIG_PATH = DEFAULT_CONFIG_DIR / "config.json"
-DEFAULT_OUTPUT_DIR = Path.home() / "Music" / "NMPFS"
+DEFAULT_OUTPUT_DIR = _get_default_output_dir()
 
 FALLBACK_BIN_DIRS = (
     Path.cwd() / "bin",
+    Path(sys.prefix) / "Scripts" if os.name == "nt" else Path(sys.prefix) / "bin",
     Path(r"C:\Program Files (x86)\SpotifyBee\bin"),
     Path(r"C:\Program Files\SpotifyBee\bin"),
+    Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Python" / "Python*" / "Scripts",
+    Path(os.environ.get("APPDATA", "")) / "Python" / "Python*" / "Scripts",
 )
 
 
 def find_binary(name: str, configured: Optional[str] = None) -> Optional[str]:
-    """Localiza un ejecutable en la ruta configurada, PATH, ./bin o SpotifyBee/bin."""
+    """Localiza un ejecutable en la ruta configurada, PATH, ./bin o directorios conocidos."""
     if configured:
         p = Path(configured)
         if p.is_file():
@@ -37,15 +69,44 @@ def find_binary(name: str, configured: Optional[str] = None) -> Optional[str]:
     if found:
         return found
 
+    # En Windows, los entry points de pip crean .exe en Scripts/
     exe_name = f"{name}.exe" if os.name == "nt" and not name.endswith(".exe") else name
+    
+    # Buscar en el directorio del ejecutable de Python actual (venv)
     venv_bin = Path(sys.executable).resolve().parent / exe_name
     if venv_bin.is_file():
         return str(venv_bin)
 
+    # Buscar en directorios fallback con expansión de comodines
     for folder in FALLBACK_BIN_DIRS:
-        candidate = folder / exe_name
-        if candidate.is_file():
-            return str(candidate)
+        if "*" in str(folder):
+            # Expandir comodines (ej. Python*)
+            import glob
+            for match in glob.glob(str(folder)):
+                candidate = Path(match) / exe_name
+                if candidate.is_file():
+                    return str(candidate)
+        else:
+            candidate = folder / exe_name
+            if candidate.is_file():
+                return str(candidate)
+    
+    # Último intento: buscar en PATH con where (Windows) o which (Unix)
+    if os.name == "nt":
+        try:
+            result = subprocess.run(["where", name], capture_output=True, text=True, timeout=5)
+            if result.returncode == 0 and result.stdout.strip():
+                return result.stdout.strip().splitlines()[0]
+        except Exception:
+            pass
+    else:
+        try:
+            result = subprocess.run(["which", name], capture_output=True, text=True, timeout=5)
+            if result.returncode == 0 and result.stdout.strip():
+                return result.stdout.strip()
+        except Exception:
+            pass
+
     return None
 
 

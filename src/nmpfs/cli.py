@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import socket
 import sys
 import threading
 import webbrowser
@@ -1091,15 +1092,37 @@ def _run_spotify_pkce_login(client_id: str) -> Optional[str]:
         def log_message(self, format: str, *args: object) -> None:
             return
 
-    server = HTTPServer(("127.0.0.1", 8888), _CallbackHandler)
+    # En Windows, permitir reutilización del puerto y manejar errores de binding
+    class _ReusableHTTPServer(HTTPServer):
+        allow_reuse_address = True
+        def server_bind(self):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            super().server_bind()
+
+    import socket
+    server = None
+    try:
+        server = _ReusableHTTPServer(("127.0.0.1", 8888), _CallbackHandler)
+    except OSError as e:
+        console.print(f"[bold red]No se pudo iniciar el servidor OAuth en puerto 8888:[/bold red] {e}")
+        console.print("[dim]Intenta cerrar otras aplicaciones que usen el puerto 8888 o ejecuta como administrador.[/dim]")
+        return None
+    
     server.timeout = 120
     console.print("[cyan]Abriendo navegador para iniciar sesión en Spotify...[/cyan]")
     console.print(f"[dim]Si no se abre automáticamente, visita:\n{auth_url}[/dim]")
     webbrowser.open(auth_url)
 
     with console.status("[bold yellow]Esperando autorización en http://127.0.0.1:8888/callback ...[/bold yellow]"):
-        server.handle_request()
-    server.server_close()
+        try:
+            server.handle_request()
+        except Exception as e:
+            console.print(f"[bold red]Error en servidor OAuth:[/bold red] {e}")
+            return None
+    try:
+        server.server_close()
+    except Exception:
+        pass
 
     if result["error"]:
         console.print(f"[bold red]Autorización cancelada o denegada:[/bold red] {result['error']}")

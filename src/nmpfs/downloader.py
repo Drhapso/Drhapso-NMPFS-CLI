@@ -38,11 +38,31 @@ class DownloadResult:
 def sanitize_filename(name: str) -> str:
     """Limpia caracteres inválidos para rutas de Windows/POSIX."""
     cleaned = INVALID_FILENAME_RE.sub("_", name).strip(" .")
+    # En Windows, evitar nombres reservados
+    if os.name == "nt":
+        reserved = {"CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+                    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"}
+        upper = cleaned.upper()
+        if upper in reserved or upper.rstrip(".") in reserved:
+            cleaned = "_" + cleaned
     return cleaned[:160] or "audio_track"
 
 
+def _enable_long_paths(path: Path) -> Path:
+    """En Windows, habilita rutas largas (>260 chars) si el SO lo soporta."""
+    if os.name == "nt":
+        try:
+            # Usar prefijo \\?\ para rutas largas en Windows 10 1607+
+            abs_path = path.resolve()
+            if len(str(abs_path)) > 240:
+                return Path("\\\\?\\" + str(abs_path))
+        except Exception:
+            pass
+    return path
+
+
 def _output_template(track: TrackInfo, config: AppConfig) -> str:
-    base_dir = Path(config.output_dir)
+    base_dir = _enable_long_paths(Path(config.output_dir))
     if config.organize_by_artist_album and track.direct_url and not track.artist and not track.album:
         base_dir.mkdir(parents=True, exist_ok=True)
         return str(
@@ -58,7 +78,7 @@ def _output_template(track: TrackInfo, config: AppConfig) -> str:
     )
     target_dir.mkdir(parents=True, exist_ok=True)
     filename = "%(title)s.%(ext)s" if track.direct_url else f"{sanitize_filename(track.display_name)}.%(ext)s"
-    return str(target_dir / filename)
+    return str(_enable_long_paths(target_dir / filename))
 
 
 def _common_yt_dlp_args(yt_dlp_bin: str, ffmpeg_bin: Optional[str]) -> list[str]:
@@ -86,7 +106,11 @@ def _common_yt_dlp_args(yt_dlp_bin: str, ffmpeg_bin: Optional[str]) -> list[str]
         DEFAULT_HEADERS["User-Agent"],
     ]
     if ffmpeg_bin:
-        args.extend(["--ffmpeg-location", str(Path(ffmpeg_bin).parent)])
+        ffmpeg_dir = str(Path(ffmpeg_bin).parent)
+        # En Windows, asegurar que la ruta no tenga problemas de espacios
+        if os.name == "nt" and " " in ffmpeg_dir:
+            ffmpeg_dir = f'"{ffmpeg_dir}"'
+        args.extend(["--ffmpeg-location", ffmpeg_dir])
     return args
 
 
