@@ -3,6 +3,7 @@ package com.drhapso.nmpfs.ui.screens
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -27,14 +28,17 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -46,6 +50,7 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -60,7 +65,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -76,13 +83,18 @@ import com.drhapso.nmpfs.core.ArtistCandidate
 import com.drhapso.nmpfs.core.MediaSearchResult
 import com.drhapso.nmpfs.core.SearchPlatform
 import com.drhapso.nmpfs.core.YtMusicAlbum
+import com.drhapso.nmpfs.data.AppSettings
+import com.drhapso.nmpfs.data.FormatDefaults
+import com.drhapso.nmpfs.data.MediaMode
 import com.drhapso.nmpfs.data.TrackInfo
 import com.drhapso.nmpfs.ui.ExploreTab
 import com.drhapso.nmpfs.ui.ExploreUiState
 import com.drhapso.nmpfs.ui.YtAlbumFilter
 import com.drhapso.nmpfs.ui.components.AmberChip
+import com.drhapso.nmpfs.ui.components.NmpfsSwitchRow
 import com.drhapso.nmpfs.ui.components.NmpfsUiDefaults
 import com.drhapso.nmpfs.ui.components.ObsidianCard
+import com.drhapso.nmpfs.ui.components.SegmentedModeSelector
 import com.drhapso.nmpfs.ui.theme.AmberOnPrimary
 import com.drhapso.nmpfs.ui.theme.AmberPrimary
 import com.drhapso.nmpfs.ui.theme.ObsidianBg
@@ -96,8 +108,14 @@ import com.drhapso.nmpfs.ui.theme.TextSecondary
 @Composable
 fun ExploreScreen(
     state: ExploreUiState,
+    settings: AppSettings,
     contentPadding: PaddingValues,
     onTabChange: (ExploreTab) -> Unit,
+    onModeChange: (MediaMode) -> Unit,
+    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    onAudioFormatSave: (String) -> Boolean,
+    onAudioQualitySave: (String) -> Boolean,
+    onVideoFormatSave: (String) -> Boolean,
     onSearchQueryChange: (String) -> Unit,
     onPlatformChange: (SearchPlatform) -> Unit,
     onRunSearch: () -> Unit,
@@ -188,6 +206,15 @@ fun ExploreScreen(
                     }
                 }
             }
+
+            ExploreDownloadOptionsBar(
+                settings = settings,
+                onModeChange = onModeChange,
+                onUpdateSettings = onUpdateSettings,
+                onAudioFormatSave = onAudioFormatSave,
+                onAudioQualitySave = onAudioQualitySave,
+                onVideoFormatSave = onVideoFormatSave,
+            )
         }
 
         AnimatedContent(
@@ -230,6 +257,171 @@ fun ExploreScreen(
                     onToggleAll = onSelectAllReleases,
                     onDownloadReleases = onDownloadReleases,
                 )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ExploreDownloadOptionsBar(
+    settings: AppSettings,
+    onModeChange: (MediaMode) -> Unit,
+    onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    onAudioFormatSave: (String) -> Boolean,
+    onAudioQualitySave: (String) -> Boolean,
+    onVideoFormatSave: (String) -> Boolean,
+) {
+    var expanded by remember { mutableStateOf(false) }
+
+    val audioQualityLabel = if (settings.audioQuality == "0") "Máx" else settings.audioQuality
+    val videoQualityLabel = if (settings.videoQuality == "best") "Máx" else "${settings.videoQuality}p"
+    val summaryText = when (settings.mediaMode) {
+        MediaMode.AUDIO -> "${settings.audioFormat.uppercase()} • $audioQualityLabel"
+        MediaMode.VIDEO -> "${settings.videoFormat.uppercase()} • $videoQualityLabel"
+        MediaMode.BOTH -> "${settings.audioFormat.uppercase()} ($audioQualityLabel) + ${settings.videoFormat.uppercase()} ($videoQualityLabel)"
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth().animateContentSize(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SegmentedModeSelector(
+                selectedMode = settings.mediaMode,
+                onModeSelected = onModeChange,
+                modifier = Modifier.weight(1f),
+            )
+            Surface(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .clickable { expanded = !expanded },
+                shape = CircleShape,
+                color = if (expanded) AmberPrimary.copy(alpha = 0.18f) else ObsidianSurface,
+                border = if (expanded) BorderStroke(1.dp, AmberPrimary.copy(alpha = 0.6f)) else NmpfsUiDefaults.HairlineBorder,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = "Configuración personalizada",
+                        tint = if (expanded) AmberPrimary else TextSecondary,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+            }
+        }
+
+        if (!expanded) {
+            Text(
+                text = "Salida: $summaryText${if (settings.organizeByArtistAlbum) " • Artista/Álbum" else ""}",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .clickable { expanded = true }
+                    .padding(horizontal = 4.dp),
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            ObsidianCard(
+                contentPadding = 12.dp,
+                modifier = Modifier.heightIn(max = 360.dp),
+            ) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (settings.mediaMode == MediaMode.AUDIO || settings.mediaMode == MediaMode.BOTH) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Audio (${settings.audioFormat.uppercase()} • $audioQualityLabel)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AmberPrimary,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                FormatDefaults.audioFormats.forEach { fmt ->
+                                    AmberChip(
+                                        label = fmt.uppercase(),
+                                        selected = settings.audioFormat.equals(fmt, ignoreCase = true),
+                                        onClick = { onAudioFormatSave(fmt) },
+                                    )
+                                }
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                listOf("128K", "192K", "256K", "320K", "0").forEach { q ->
+                                    AmberChip(
+                                        label = if (q == "0") "Máx" else q,
+                                        selected = settings.audioQuality.equals(q, ignoreCase = true),
+                                        onClick = { onAudioQualitySave(q) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (settings.mediaMode == MediaMode.VIDEO || settings.mediaMode == MediaMode.BOTH) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Video (${settings.videoFormat.uppercase()} • $videoQualityLabel)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = AmberPrimary,
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                FormatDefaults.videoFormats.forEach { fmt ->
+                                    AmberChip(
+                                        label = fmt.uppercase(),
+                                        selected = settings.videoFormat.equals(fmt, ignoreCase = true),
+                                        onClick = { onVideoFormatSave(fmt) },
+                                    )
+                                }
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                listOf("best", "1080", "720", "480", "360").forEach { q ->
+                                    AmberChip(
+                                        label = if (q == "best") "Máx" else "${q}p",
+                                        selected = settings.videoQuality.equals(q, ignoreCase = true),
+                                        onClick = { onUpdateSettings { it.copy(videoQuality = q) } },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(thickness = 1.dp, color = ObsidianBorder.copy(alpha = 0.6f))
+                    NmpfsSwitchRow(
+                        label = "Organizar Artista/Álbum",
+                        checked = settings.organizeByArtistAlbum,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(organizeByArtistAlbum = v) } },
+                    )
+                    NmpfsSwitchRow(
+                        label = "Omitir existentes",
+                        checked = settings.skipExisting,
+                        onCheckedChange = { v -> onUpdateSettings { it.copy(skipExisting = v) } },
+                    )
+                }
             }
         }
     }

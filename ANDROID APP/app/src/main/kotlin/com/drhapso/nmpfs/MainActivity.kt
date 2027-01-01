@@ -206,8 +206,14 @@ class MainActivity : ComponentActivity() {
                                         )
                                         1 -> ExploreScreen(
                                             state = exploreState,
+                                            settings = settings,
                                             contentPadding = innerPadding,
                                             onTabChange = viewModel::setExploreTab,
+                                            onModeChange = { mode -> viewModel.updateSettings { it.copy(mediaMode = mode) } },
+                                            onUpdateSettings = viewModel::updateSettings,
+                                            onAudioFormatSave = viewModel::updateAudioFormat,
+                                            onAudioQualitySave = viewModel::updateAudioQuality,
+                                            onVideoFormatSave = viewModel::updateVideoFormat,
                                             onSearchQueryChange = viewModel::onSearchQueryChange,
                                             onPlatformChange = viewModel::setSearchPlatform,
                                             onRunSearch = viewModel::runInternalSearch,
