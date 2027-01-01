@@ -6,16 +6,16 @@
     "releasePageUrl":  "https://github.com/Drhapso/Drhapso-NMPFS-CLI/releases/tag/V2.0.0.1",
     "apks":  {
                  "arm64-v8a":  {
-                                   "url":  "https://github.com/Drhapso/Drhapso-NMPFS-CLI/releases/download/V2.0.0.1/NMPFS-v1.0.0-arm64-v8a.apk",
-                                   "sha256":  "5649a896c233241a9a32515265ffd98a1e91a5485ee489e7af3720a5fd8669b0"
+                                   "url":  "https://github.com/Drhapso/Drhapso-NMPFS-CLI/releases/download/V2.0.0.1/NMPFS-v1.1.0-arm64-v8a.apk",
+                                   "sha256":  "3c7559aac345503be39130e25c3b336142f6ee8fa876aa58699b27678a14fbd9"
                                },
                  "armeabi-v7a":  {
-                                     "url":  "https://github.com/Drhapso/Drhapso-NMPFS-CLI/releases/download/V2.0.0.1/NMPFS-v1.0.0-armeabi-v7a.apk",
-                                     "sha256":  "6503a848f1b8258c67b445fbbffbbf5b1d3a11fc492393b503a1df89935e9515"
+                                     "url":  "https://github.com/Drhapso/Drhapso-NMPFS-CLI/releases/download/V2.0.0.1/NMPFS-v1.1.0-armeabi-v7a.apk",
+                                     "sha256":  "0dd4d55ea75949b189c76f97946ea9a16f2c2f1ea7cd4713c438de329ec0be22"
                                  },
                  "x86_64":  {
-                                "url":  "https://github.com/Drhapso/Drhapso-NMPFS-CLI/releases/download/V2.0.0.1/NMPFS-v1.0.0-x86_64.apk",
-                                "sha256":  "a5f078c481999ff8d71ceb9f6102730b18beb25c7a69c005517d20d49a4a4831"
+                                "url":  "https://github.com/Drhapso/Drhapso-NMPFS-CLI/releases/download/V2.0.0.1/NMPFS-v1.1.0-x86_64.apk",
+                                "sha256":  "06dd5b1c14b5a1ec2e9ac61d05262e8ebea178e49cd437205922caeaaff1baf2"
                             }
              }
 }
