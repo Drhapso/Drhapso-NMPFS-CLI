@@ -444,7 +444,7 @@ def test_video_mode_command_and_pre_download_picker(tmp_path: Path, monkeypatch)
     assert "bestvideo[height<=1080]+bestaudio/best[height<=1080]/best" in cmd
     assert cmd[cmd.index("-o") + 1] == str(tmp_path / "HOME" / "Odyssey" / "HOME - Resonance.%(ext)s")
 
-    answers = iter(["2", "video", "webm", "540", str(tmp_path / "custom"), "6"])
+    answers = iter(["2", "video", "webm", "540", str(tmp_path / "custom"), "6", "", ""])
     confirms = iter([True, True, False, False, False])
     monkeypatch.setattr("nmpfs.cli.Prompt.ask", lambda *a, **kw: next(answers))
     monkeypatch.setattr("nmpfs.cli.Confirm.ask", lambda *a, **kw: next(confirms))
@@ -459,3 +459,309 @@ def test_video_mode_command_and_pre_download_picker(tmp_path: Path, monkeypatch)
     assert chosen.embed_metadata is False
     assert chosen.concurrent_downloads == 6
     assert base_cfg.media_mode == "audio"
+
+
+def test_ffmpeg_location_spaces_ogg_alias_and_error_capture(tmp_path: Path, monkeypatch) -> None:
+    import io
+    from nmpfs.downloader import AudioDownloader
+
+    cfg = AppConfig(output_dir=str(tmp_path), audio_format="ogg", audio_quality="0")
+    track = TrackInfo(title="Song", artist="Artist")
+    ffmpeg_with_spaces = r"C:\Program Files (x86)\SpotifyBee\bin\ffmpeg.exe"
+    cmd = build_yt_dlp_command(track, cfg, "yt-dlp.exe", ffmpeg_with_spaces)
+    ff_arg = cmd[cmd.index("--ffmpeg-location") + 1]
+    assert not ff_arg.startswith('"')
+    assert not ff_arg.endswith('"')
+    assert ff_arg == str(Path(ffmpeg_with_spaces).parent)
+    assert cmd[cmd.index("--audio-format") + 1] == "vorbis"
+
+    class _FakeProc:
+        def __init__(self, *args, **kwargs):
+            self.stdout = io.StringIO(
+                'Usage: yt-dlp.exe [OPTIONS] URL\n\nyt-dlp.exe: error: invalid audio format "ogg" given\n'
+            )
+
+        def wait(self) -> int:
+            return 2
+
+    monkeypatch.setattr("nmpfs.downloader.subprocess.Popen", _FakeProc)
+    dl = AudioDownloader(cfg)
+    ok, path, err = dl._run_cmd(["yt-dlp.exe"], "Convirtiendo...")
+    assert ok is False
+    assert path is None
+    assert err == 'yt-dlp.exe: error: invalid audio format "ogg" given'
+
+
+def test_format_validation_and_cookies_from_browser(tmp_path: Path, monkeypatch) -> None:
+    from nmpfs.config import (
+        is_valid_audio_format,
+        is_valid_browser_spec,
+        is_valid_video_format,
+        resolve_yt_dlp_audio_format,
+    )
+
+    assert resolve_yt_dlp_audio_format("ogg") == "vorbis"
+    assert is_valid_audio_format("ogg") is True
+    assert is_valid_audio_format("alac") is True
+    assert is_valid_audio_format("xyz") is False
+    assert is_valid_video_format("mkv") is True
+    assert is_valid_video_format("wmv") is False
+    assert is_valid_browser_spec("") is True
+    assert is_valid_browser_spec("chrome") is True
+    assert is_valid_browser_spec("firefox:default") is True
+    assert is_valid_browser_spec("chrome+dpapi:Profile 1") is True
+    assert is_valid_browser_spec("unknownbrowser") is False
+
+    cfg_path = tmp_path / "cfg.json"
+    cfg = AppConfig(output_dir=str(tmp_path), cookies_from_browser="firefox:default")
+    cfg.save(cfg_path)
+    loaded = AppConfig.load(cfg_path)
+    assert loaded.cookies_from_browser == "firefox:default"
+
+    cfg_bad = tmp_path / "cfg_bad.json"
+    cfg_bad.write_text('{"cookies_from_browser": "notabrowser"}', encoding="utf-8")
+    assert AppConfig.load(cfg_bad).cookies_from_browser == ""
+
+    track = TrackInfo(title="Song", artist="Artist")
+    cmd_audio = build_yt_dlp_command(track, loaded, "yt-dlp.exe", None)
+    assert cmd_audio[cmd_audio.index("--cookies-from-browser") + 1] == "firefox:default"
+    cmd_video = build_video_yt_dlp_command(track, loaded, "yt-dlp.exe", None)
+    assert cmd_video[cmd_video.index("--cookies-from-browser") + 1] == "firefox:default"
+
+    parser = build_parser()
+    args = parser.parse_args(["url", "--cookies-from-browser", "edge"])
+    assert args.cookies_from_browser == "edge"
+
+    answers = iter(["2", "both", "xyz", "ogg", "0", "wmv", "mkv", "720", str(tmp_path), "4", "chrome", ""])
+    confirms = iter([True, True, True, True, False])
+    monkeypatch.setattr("nmpfs.cli.Prompt.ask", lambda *a, **kw: next(answers))
+    monkeypatch.setattr("nmpfs.cli.Confirm.ask", lambda *a, **kw: next(confirms))
+    base_cfg = AppConfig(output_dir=str(tmp_path), media_mode="audio", audio_format="mp3")
+    chosen = _prompt_pre_download_config(base_cfg)
+    assert chosen is not None
+    assert chosen.audio_format == "ogg"
+    assert chosen.video_format == "mkv"
+    assert chosen.cookies_from_browser == "chrome"
+
+
+def test_cookies_file_priority_and_locked_db_hint(tmp_path: Path, monkeypatch) -> None:
+    import io
+    from nmpfs.downloader import AudioDownloader
+
+    cookie_path = tmp_path / "cookies.txt"
+    cookie_path.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+
+    cfg = AppConfig(
+        output_dir=str(tmp_path),
+        cookies_from_browser="chrome",
+        cookies_file=str(cookie_path),
+    )
+    track = TrackInfo(title="Song", artist="Artist")
+    cmd = build_yt_dlp_command(track, cfg, "yt-dlp.exe", None)
+    assert cmd[cmd.index("--cookies") + 1] == str(cookie_path)
+    assert "--cookies-from-browser" not in cmd
+
+    parser = build_parser()
+    args = parser.parse_args(["url", "--cookies", str(cookie_path)])
+    assert args.cookies_file == str(cookie_path)
+
+    class _LockedProc:
+        def __init__(self, *args, **kwargs):
+            self.stdout = io.StringIO(
+                "ERROR: Could not copy Chrome cookie database. See https://github.com/yt-dlp/yt-dlp/issues/7271 for more info\n"
+            )
+
+        def wait(self) -> int:
+            return 1
+
+    monkeypatch.setattr("nmpfs.downloader.subprocess.Popen", _LockedProc)
+    ok, _, err = AudioDownloader(cfg)._run_cmd(["yt-dlp.exe"], "Convirtiendo...")
+    assert ok is False
+    assert err is not None
+    assert "cookies.txt" in err
+
+    class _DpapiProc:
+        def __init__(self, *args, **kwargs):
+            self.stdout = io.StringIO(
+                "ERROR: Failed to decrypt with DPAPI. See https://github.com/yt-dlp/yt-dlp/issues/10927 for more info\n"
+            )
+
+        def wait(self) -> int:
+            return 1
+
+    monkeypatch.setattr("nmpfs.downloader.subprocess.Popen", _DpapiProc)
+    ok, _, err = AudioDownloader(cfg)._run_cmd(["yt-dlp.exe"], "Convirtiendo...")
+    assert ok is False
+    assert err is not None
+    assert "App-Bound Encryption" in err
+    assert "cookies.txt" in err
+
+
+def test_js_runtime_default_client_and_video_codecs(tmp_path: Path, monkeypatch) -> None:
+    cfg = AppConfig(output_dir=str(tmp_path), js_runtime="node", media_mode="video", video_format="mp4")
+    track = TrackInfo(title="Song", artist="Artist")
+
+    cmd_audio = build_yt_dlp_command(track, cfg, "yt-dlp.exe", None)
+    assert "--extractor-args" not in cmd_audio
+    assert "--user-agent" not in cmd_audio
+    assert "--no-warnings" not in cmd_audio
+    assert cmd_audio[cmd_audio.index("--js-runtimes") + 1] == "node"
+    assert cmd_audio[cmd_audio.index("--remote-components") + 1] == "ejs:github"
+
+    cmd_video = build_video_yt_dlp_command(track, cfg, "yt-dlp.exe", None)
+    fmt = cmd_video[cmd_video.index("--format") + 1]
+    assert "vcodec^=avc1" in fmt
+    assert "acodec^=mp4a" in fmt
+
+
+def test_warning_attached_timeout_cover_cache_and_cookies_copy(tmp_path: Path, monkeypatch) -> None:
+    import io
+    import time
+    from nmpfs.downloader import AudioDownloader, _fetch_cover_bytes
+
+    cfg = AppConfig(output_dir=str(tmp_path), download_timeout_sec=1)
+
+    class _FmtErrProc:
+        def __init__(self, *args, **kwargs):
+            self.stdout = io.StringIO(
+                "WARNING: [youtube] abc: Signature solving failed: Some formats may be missing.\n"
+                "ERROR: [youtube] abc: Requested format is not available.\n"
+            )
+
+        def poll(self):
+            return 1
+
+        def wait(self, timeout=None) -> int:
+            return 1
+
+    monkeypatch.setattr("nmpfs.downloader.subprocess.Popen", _FmtErrProc)
+    ok, _, err = AudioDownloader(cfg)._run_cmd(["yt-dlp.exe"], "Convirtiendo...")
+    assert ok is False
+    assert err is not None
+    assert "Signature solving failed" in err
+    assert "node/deno" in err
+
+    class _HangProc:
+        def __init__(self, *args, **kwargs):
+            self._killed = False
+            self.stdout = self
+
+        def __iter__(self):
+            while not self._killed:
+                time.sleep(0.05)
+            return iter(())
+
+        def poll(self):
+            return 1 if self._killed else None
+
+        def terminate(self):
+            self._killed = True
+
+        def kill(self):
+            self._killed = True
+
+        def wait(self, timeout=None) -> int:
+            self._killed = True
+            return -1
+
+    monkeypatch.setattr("nmpfs.downloader.subprocess.Popen", _HangProc)
+    ok, _, err = AudioDownloader(cfg)._run_cmd(["yt-dlp.exe"], "Convirtiendo...", timeout_sec=0.2)
+    assert ok is False
+    assert err is not None
+    assert "Tiempo de espera agotado" in err
+
+    calls = {"count": 0}
+
+    class _Resp:
+        status_code = 200
+        content = b"imgbytes"
+        headers = {"content-type": "image/jpeg"}
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url):
+            calls["count"] += 1
+            return _Resp()
+
+    monkeypatch.setattr("nmpfs.downloader.httpx.Client", _FakeClient)
+    cache: dict = {}
+    assert _fetch_cover_bytes("https://example.com/c.jpg", cover_cache=cache) == (b"imgbytes", "image/jpeg")
+    assert _fetch_cover_bytes("https://example.com/c.jpg", cover_cache=cache) == (b"imgbytes", "image/jpeg")
+    assert calls["count"] == 1
+
+    src_ck = tmp_path / "cookies.txt"
+    src_ck.write_text("# Netscape\n", encoding="utf-8")
+    dl = AudioDownloader(AppConfig(output_dir=str(tmp_path), cookies_file=str(src_ck)))
+    tmp_dir = tmp_path / "isolated"
+    tmp_dir.mkdir()
+    copied = dl._prepare_cookies_copy(str(tmp_dir))
+    assert copied is not None and Path(copied) != src_ck and Path(copied).is_file()
+
+
+def test_circuit_breaker_and_history_roundtrip(tmp_path: Path, monkeypatch) -> None:
+    from nmpfs.cli import _is_yt_dlp_outdated
+    from nmpfs.config import is_valid_audio_quality
+    from nmpfs.downloader import DownloadResult
+    from nmpfs.history import DownloadJobLog
+
+    assert is_valid_audio_quality("0") is True
+    assert is_valid_audio_quality("320K") is True
+    assert is_valid_audio_quality("max") is False
+    assert _is_yt_dlp_outdated("2026.03.17") is True
+    assert _is_yt_dlp_outdated("2026.12.12") is False
+
+    attempted: list[str] = []
+
+    def _fail_systemic(self, tr, on_progress=None):
+        attempted.append(tr.title)
+        return DownloadResult(track=tr, success=False, error="ERROR: Sign in to confirm you're not a bot")
+
+    monkeypatch.setattr("nmpfs.cli.AudioDownloader.download_track", _fail_systemic)
+    cfg = AppConfig(output_dir=str(tmp_path), concurrent_downloads=1, circuit_breaker_threshold=3)
+    tracks = [TrackInfo(title=f"T{i}", artist="A", track_id=f"id{i}") for i in range(10)]
+    results = run_download_queue(tracks, cfg, save_log=False)
+    assert len(attempted) == 3
+    assert len(results) == 3
+
+    job = DownloadJobLog.create("test", tracks[:2], cfg, logs_dir=tmp_path)
+    out_file = tmp_path / "ok.mp3"
+    out_file.write_bytes(b"ok")
+    job.mark_result(tracks[0], True, out_file, None)
+    job.mark_result(tracks[1], False, None, "err")
+    latest = tmp_path / "latest_job.json"
+    job.save(latest_path=latest)
+    loaded = DownloadJobLog.load_latest(latest_path=latest)
+    assert loaded is not None
+    loaded.validate_against_disk()
+    assert [t.title for t in loaded.retryable_tracks()] == ["T1"]
+
+
+def test_scan_existing_tracks_size_and_target_exts(tmp_path: Path) -> None:
+    empty_mp3 = tmp_path / "Artist - Empty.mp3"
+    empty_mp3.write_bytes(b"")
+    real_mp3 = tmp_path / "Artist - Real.mp3"
+    real_mp3.write_bytes(b"audio-data")
+
+    tracks = [
+        TrackInfo(title="Empty", artist="Artist"),
+        TrackInfo(title="Real", artist="Artist"),
+    ]
+    pending_audio, existing_audio = scan_existing_tracks(tracks, tmp_path, target_exts={".mp3"})
+    assert [t.title for t in pending_audio] == ["Empty"]
+    assert [t.title for t, _ in existing_audio] == ["Real"]
+
+    pending_video, existing_video = scan_existing_tracks(tracks, tmp_path, target_exts={".mp4"})
+    assert [t.title for t in pending_video] == ["Empty", "Real"]
+    assert existing_video == []
+
+
+
+

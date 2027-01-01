@@ -43,6 +43,7 @@ class TrackInfo:
     cover_url: Optional[str] = None
     direct_url: Optional[str] = None
     track_number: Optional[int] = None
+    track_id: Optional[str] = None
     artist_ids: list[str] = field(default_factory=list)
     genres: list[str] = field(default_factory=list)
 
@@ -90,6 +91,7 @@ class MetadataResolver:
         self.client_id = client_id.strip()
         self.client_secret = client_secret.strip()
         self.refresh_token = refresh_token.strip()
+        self.refresh_token_changed = False
         self.timeout = timeout
         self._token: Optional[str] = None
 
@@ -135,7 +137,7 @@ class MetadataResolver:
                 except httpx.HTTPStatusError as exc:
                     status = exc.response.status_code
                     if status in (400, 401):
-                        warning = f"Credenciales inválidas o rechazadas por Spotify (HTTP {status}). Revisa la Opción 5."
+                        warning = f"Credenciales inválidas o rechazadas por Spotify (HTTP {status}). Revisa la Opción 8."
                     elif status == 404:
                         warning = (
                             "Spotify API devolvió HTTP 404 (las playlists editoriales/algorítmicas de Spotify "
@@ -235,8 +237,9 @@ class MetadataResolver:
         token = body.get("access_token", "")
         if not token:
             raise RuntimeError("Spotify no devolvió access_token")
-        if body.get("refresh_token"):
+        if body.get("refresh_token") and body["refresh_token"] != self.refresh_token:
             self.refresh_token = body["refresh_token"]
+            self.refresh_token_changed = True
         self._token = token
         return token
 
@@ -333,7 +336,7 @@ class MetadataResolver:
                     if last_sub_err:
                         raise ValueError(
                             f"Spotify API bloqueó las pistas ({last_sub_err}). "
-                            "Inicia sesión con tu cuenta de Spotify en la Opción 5 (OAuth usuario) para leer playlists completas."
+                            "Inicia sesión con tu cuenta de Spotify en la Opción 8 (OAuth usuario) para leer playlists completas."
                         )
                     keys = ", ".join(sorted(data.keys()))
                     raise ValueError(f"Spotify API devolvió 0 pistas (claves recibidas: {keys})")
@@ -360,16 +363,24 @@ class MetadataResolver:
                 ]
 
             if kind == "show":
-                data = self._api_get(client, f"https://api.spotify.com/v1/shows/{sp_id}/episodes?limit=50", auth)
-                return [
-                    TrackInfo(
-                        title=ep.get("name", ""),
-                        duration_ms=ep.get("duration_ms"),
-                        cover_url=self._first_image(ep.get("images")),
-                    )
-                    for ep in data.get("items", [])
-                    if ep.get("name")
-                ]
+                episodes: list[TrackInfo] = []
+                next_url: Optional[str] = f"https://api.spotify.com/v1/shows/{sp_id}/episodes?limit=50"
+                while next_url:
+                    data = self._api_get(client, next_url, auth)
+                    for ep in data.get("items", []):
+                        if isinstance(ep, dict) and ep.get("name"):
+                            episodes.append(
+                                TrackInfo(
+                                    title=ep.get("name", ""),
+                                    duration_ms=ep.get("duration_ms"),
+                                    cover_url=self._first_image(ep.get("images")),
+                                    track_id=ep.get("id"),
+                                )
+                            )
+                    if on_status:
+                        on_status(f"Cargando episodios del podcast ({len(episodes)})...")
+                    next_url = data.get("next")
+                return episodes
         return []
 
     def _resolve_spotify_public(self, kind: str, sp_id: str) -> list[TrackInfo]:
@@ -480,6 +491,7 @@ class MetadataResolver:
             duration_ms=item.get("duration_ms"),
             cover_url=cover_url or MetadataResolver._first_image(album_obj.get("images")),
             track_number=idx or item.get("track_number"),
+            track_id=item.get("id"),
             artist_ids=[a["id"] for a in item.get("artists", []) if isinstance(a, dict) and a.get("id")],
         )
 
@@ -543,20 +555,27 @@ class MetadataResolver:
 
             with httpx.Client(timeout=10.0, headers=DEFAULT_HEADERS) as client:
                 def _lookup_artist(art_name: str) -> tuple[str, Optional[str]]:
-                    try:
-                        r = client.get(
-                            "https://itunes.apple.com/search",
-                            params={"term": art_name, "entity": "musicArtist", "limit": 1},
-                        )
-                        if r.status_code == 200:
-                            res = r.json().get("results") or []
-                            if res and res[0].get("primaryGenreName"):
-                                return art_name.lower(), str(res[0]["primaryGenreName"])
-                    except Exception:
-                        pass
+                    for attempt in range(3):
+                        try:
+                            r = client.get(
+                                "https://itunes.apple.com/search",
+                                params={"term": art_name, "entity": "musicArtist", "limit": 1},
+                            )
+                            if r.status_code == 429 and attempt < 2:
+                                time.sleep(1.5 * (attempt + 1))
+                                continue
+                            if r.status_code == 200:
+                                res = r.json().get("results") or []
+                                if res and res[0].get("primaryGenreName"):
+                                    return art_name.lower(), str(res[0]["primaryGenreName"])
+                            break
+                        except Exception:
+                            if attempt == 2:
+                                break
+                            time.sleep(0.5)
                     return art_name.lower(), None
 
-                with ThreadPoolExecutor(max_workers=8) as pool:
+                with ThreadPoolExecutor(max_workers=4) as pool:
                     futures = [pool.submit(_lookup_artist, name) for name in missing_artists]
                     for fut in as_completed(futures):
                         key, genre_name = fut.result()

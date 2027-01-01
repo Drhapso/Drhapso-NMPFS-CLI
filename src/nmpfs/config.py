@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,6 +17,82 @@ SUPPORTED_FORMATS = ("mp3", "m4a", "flac", "opus", "wav", "aac", "ogg")
 SUPPORTED_VIDEO_FORMATS = ("mp4", "mkv", "webm", "mov", "avi")
 SUPPORTED_MEDIA_MODES = ("audio", "video", "both")
 SUPPORTED_VIDEO_QUALITIES = ("best", "2160", "1440", "1080", "720", "480", "360")
+SUPPORTED_BROWSERS = ("brave", "chrome", "chromium", "edge", "firefox", "opera", "safari", "vivaldi", "whale")
+SUPPORTED_JS_RUNTIMES = ("deno", "node", "bun", "quickjs")
+AUDIO_FORMAT_ALIASES = {"ogg": "vorbis"}
+YT_DLP_AUDIO_FORMATS = ("best", "aac", "alac", "flac", "m4a", "mp3", "opus", "vorbis", "wav")
+YT_DLP_VIDEO_FORMATS = ("avi", "flv", "mkv", "mov", "mp4", "webm")
+AUDIO_QUALITY_RE = re.compile(r"^(?:10|[0-9]|\d+[kKmM])$")
+
+
+def is_valid_audio_quality(quality: str) -> bool:
+    """Valida la calidad de audio para yt-dlp/ffmpeg (0-10 VBR o bitrate ej. 192K, 320K)."""
+    cleaned = (quality or "").strip()
+    return bool(cleaned and AUDIO_QUALITY_RE.match(cleaned))
+
+
+def detect_js_runtime(configured: Optional[str] = None) -> Optional[str]:
+    """Detecta un runtime JS compatible con yt-dlp --js-runtimes (deno, node, bun, quickjs)."""
+    raw = (configured or "").strip()
+    if raw:
+        return raw
+    candidates = (
+        ("deno", "deno"),
+        ("node", "node"),
+        ("bun", "bun"),
+        ("quickjs", "qjs"),
+        ("quickjs", "quickjs"),
+    )
+    for rt_name, exe in candidates:
+        found = shutil.which(exe)
+        if found:
+            return rt_name
+    return None
+
+
+def get_yt_dlp_version(yt_dlp_bin: Optional[str]) -> Optional[str]:
+    """Obtiene la versión de yt-dlp sin lanzar excepciones."""
+    if not yt_dlp_bin:
+        return None
+    creation_flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    try:
+        res = subprocess.run(
+            [yt_dlp_bin, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            creationflags=creation_flags,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            return res.stdout.strip().splitlines()[0]
+    except Exception:
+        pass
+    return None
+
+
+def resolve_yt_dlp_audio_format(fmt: str) -> str:
+    """Normaliza el formato de audio al nombre esperado por yt-dlp (ej. ogg -> vorbis)."""
+    cleaned = (fmt or "").strip().lower()
+    return AUDIO_FORMAT_ALIASES.get(cleaned, cleaned)
+
+
+def is_valid_audio_format(fmt: str) -> bool:
+    """Valida si el formato de audio es compatible con yt-dlp --audio-format."""
+    return resolve_yt_dlp_audio_format(fmt) in YT_DLP_AUDIO_FORMATS
+
+
+def is_valid_video_format(fmt: str) -> bool:
+    """Valida si el contenedor de video es compatible con yt-dlp --merge-output-format."""
+    return (fmt or "").strip().lower() in YT_DLP_VIDEO_FORMATS
+
+
+def is_valid_browser_spec(spec: str) -> bool:
+    """Valida un valor para yt-dlp --cookies-from-browser (ej. chrome, edge, firefox:perfil)."""
+    cleaned = (spec or "").strip()
+    if not cleaned:
+        return True
+    base = cleaned.split(":", 1)[0].split("+", 1)[0].strip().lower()
+    return base in SUPPORTED_BROWSERS
 
 def _get_default_output_dir() -> Path:
     """Obtiene la carpeta de salida por defecto compatible con Windows/Linux/macOS."""
@@ -129,12 +206,21 @@ class AppConfig:
     spotify_refresh_token: str = ""
     yt_dlp_path: str = ""
     ffmpeg_path: str = ""
+    cookies_from_browser: str = ""
+    cookies_file: str = ""
+    js_runtime: str = ""
+    download_timeout_sec: int = 300
+    sleep_between_downloads: float = 0.0
+    circuit_breaker_threshold: int = 5
 
     def resolved_yt_dlp(self) -> Optional[str]:
         return find_binary("yt-dlp", self.yt_dlp_path or None)
 
     def resolved_ffmpeg(self) -> Optional[str]:
         return find_binary("ffmpeg", self.ffmpeg_path or None)
+
+    def resolved_js_runtime(self) -> Optional[str]:
+        return detect_js_runtime(self.js_runtime or None)
 
     def effective_spotify_credentials(self) -> tuple[str, str]:
         cid = os.environ.get("SPOTIFY_CLIENT_ID") or self.spotify_client_id
@@ -165,6 +251,23 @@ class AppConfig:
                 cfg.video_quality = "best"
             else:
                 cfg.video_quality = vq
+            cfg.cookies_from_browser = str(cfg.cookies_from_browser or "").strip()
+            if cfg.cookies_from_browser and not is_valid_browser_spec(cfg.cookies_from_browser):
+                cfg.cookies_from_browser = ""
+            cfg.cookies_file = str(cfg.cookies_file or "").strip()
+            cfg.js_runtime = str(cfg.js_runtime or "").strip()
+            try:
+                cfg.download_timeout_sec = max(30, int(cfg.download_timeout_sec))
+            except (TypeError, ValueError):
+                cfg.download_timeout_sec = 300
+            try:
+                cfg.sleep_between_downloads = max(0.0, float(cfg.sleep_between_downloads))
+            except (TypeError, ValueError):
+                cfg.sleep_between_downloads = 0.0
+            try:
+                cfg.circuit_breaker_threshold = max(0, int(cfg.circuit_breaker_threshold))
+            except (TypeError, ValueError):
+                cfg.circuit_breaker_threshold = 5
             try:
                 cfg.concurrent_downloads = max(1, int(cfg.concurrent_downloads))
             except (TypeError, ValueError):

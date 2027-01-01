@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">NMPFS</string>
+    <string name="notif_channel_downloads">Descargas NMPFS</string>
+    <string name="notif_channel_downloads_desc">Progreso de descargas de audio y video en segundo plano</string>
+</resources>

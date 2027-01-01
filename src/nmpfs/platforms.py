@@ -21,21 +21,21 @@ SUPPORTED_PLATFORMS: tuple[PlatformInfo, ...] = (
         media_type="Audio y Video",
         requirement="Listo para usar (sin configuración)",
         how_to_configure="Pega cualquier enlace o usa el Buscador Interno (Opción 2). "
-        "Si un video pide iniciar sesión por edad o privacidad, activa 'Cookies del navegador' en la Opción 7.",
+        "Si un video pide iniciar sesión por edad o privacidad, activa 'Cookies del navegador' o 'cookies.txt' en la Opción 6.",
     ),
     PlatformInfo(
         name="Spotify",
         media_type="Audio (vía catálogo)",
         requirement="Opcional para +100 canciones",
         how_to_configure="Sin clave funciona hasta 100 canciones por lista. "
-        "Para listas gigantes (ej. 9,000 canciones), vincula tu cuenta gratis en la Opción 5 (Credenciales Spotify).",
+        "Para listas gigantes (ej. 9,000 canciones), vincula tu cuenta gratis en la Opción 8 (Credenciales Spotify).",
     ),
     PlatformInfo(
         name="SoundCloud",
         media_type="Audio",
         requirement="Listo para usar (Go+ requiere cookies)",
         how_to_configure="Pega el enlace o busca directo en la Opción 2. "
-        "Si tienes cuenta SoundCloud Go+, selecciona tu navegador en la Opción 7.",
+        "Si tienes cuenta SoundCloud Go+, selecciona tu navegador o cookies.txt en la Opción 6.",
     ),
     PlatformInfo(
         name="Bandcamp",
@@ -48,7 +48,7 @@ SUPPORTED_PLATFORMS: tuple[PlatformInfo, ...] = (
         media_type="Video y Audio",
         requirement="Público: listo | Privado: cookies",
         how_to_configure="Los videos públicos funcionan al instante pegando el enlace. "
-        "Si la plataforma pide iniciar sesión, abre la página en Chrome/Edge/Firefox y elige ese navegador en la Opción 7.",
+        "Si la plataforma pide iniciar sesión, usa 'Cookies del navegador' (Firefox) o un archivo cookies.txt en la Opción 6.",
     ),
     PlatformInfo(
         name="Vimeo / Dailymotion / Twitch (Clips y VODs)",
@@ -60,6 +60,6 @@ SUPPORTED_PLATFORMS: tuple[PlatformInfo, ...] = (
         name="Mixcloud / Audiomack / Bilibili",
         media_type="Audio y Video",
         requirement="Listo para usar (HD con cookies en Bilibili)",
-        how_to_configure="Pega el enlace en la Opción 1. En Bilibili, activar cookies en la Opción 7 desbloquea 1080p.",
+        how_to_configure="Pega el enlace en la Opción 1. En Bilibili, activar cookies en la Opción 6 desbloquea 1080p.",
     ),
 )

@@ -140,54 +140,79 @@ def _extract_audio_artist_title(file_path: Path) -> tuple[str, str]:
 def scan_existing_tracks(
     tracks: list[TrackInfo],
     base_dir: Path,
+    target_exts: Optional[set[str]] = None,
 ) -> tuple[list[TrackInfo], list[tuple[TrackInfo, Path]]]:
-    """Escanea base_dir (y subcarpetas) para omitir pistas que ya existen con mismo artista y título."""
+    """Escanea base_dir (y subcarpetas) para omitir pistas válidas que ya existen."""
     if not base_dir.is_dir():
         return list(tracks), []
 
-    audio_exts = {f".{ext.lower()}" for ext in (*SUPPORTED_FORMATS, *SUPPORTED_VIDEO_FORMATS)}
+    all_exts = {f".{ext.lower()}" for ext in (*SUPPORTED_FORMATS, *SUPPORTED_VIDEO_FORMATS)}
+    allowed_exts = (
+        {e.lower() if e.startswith(".") else f".{e.lower()}" for e in target_exts}
+        if target_exts
+        else all_exts
+    )
     by_stem: dict[str, Path] = {}
-    by_artist_title: dict[tuple[str, str], Path] = {}
+    disk_files: list[Path] = []
 
     for file_path in sorted(base_dir.rglob("*")):
-        if not file_path.is_file() or file_path.suffix.lower() not in audio_exts:
+        if not file_path.is_file() or file_path.suffix.lower() not in allowed_exts:
             continue
+        try:
+            if file_path.stat().st_size <= 0:
+                continue
+        except OSError:
+            continue
+        disk_files.append(file_path)
         stem_key = _norm_text(file_path.stem)
         if stem_key and stem_key not in by_stem:
             by_stem[stem_key] = file_path
 
-        artist, title = _extract_audio_artist_title(file_path)
-        if artist and title:
-            for a_cand, t_cand in (
-                (artist, title),
-                (_sanitize_name(artist), _sanitize_name(title)),
-            ):
-                pair = (_norm_text(a_cand), _norm_text(t_cand))
-                if pair[0] and pair[1] and pair not in by_artist_title:
-                    by_artist_title[pair] = file_path
+    # Paso 1 (rápido, sin abrir Mutagen): coincidencia por nombre de archivo
+    matched_by_idx: dict[int, Path] = {}
+    unresolved_idxs: list[int] = []
+    for idx, track in enumerate(tracks):
+        matched_path: Optional[Path] = None
+        if not track.direct_url or track.artist:
+            stem_key = _norm_text(_sanitize_name(track.display_name))
+            matched_path = by_stem.get(stem_key)
+        if matched_path is not None:
+            matched_by_idx[idx] = matched_path
+        else:
+            unresolved_idxs.append(idx)
+
+    # Paso 2: solo leer etiquetas Mutagen si quedan pistas sin coincidencia por nombre
+    if unresolved_idxs and disk_files:
+        by_artist_title: dict[tuple[str, str], Path] = {}
+        for file_path in disk_files:
+            artist, title = _extract_audio_artist_title(file_path)
+            if artist and title:
+                for a_cand, t_cand in (
+                    (artist, title),
+                    (_sanitize_name(artist), _sanitize_name(title)),
+                ):
+                    pair = (_norm_text(a_cand), _norm_text(t_cand))
+                    if pair[0] and pair[1] and pair not in by_artist_title:
+                        by_artist_title[pair] = file_path
+
+        for idx in unresolved_idxs:
+            track = tracks[idx]
+            if track.artist and track.title:
+                for a_cand, t_cand in (
+                    (track.artist, track.title),
+                    (_sanitize_name(track.artist), _sanitize_name(track.title)),
+                ):
+                    pair = (_norm_text(a_cand), _norm_text(t_cand))
+                    if pair in by_artist_title:
+                        matched_by_idx[idx] = by_artist_title[pair]
+                        break
 
     pending: list[TrackInfo] = []
     existing: list[tuple[TrackInfo, Path]] = []
-
-    for track in tracks:
-        matched_path: Optional[Path] = None
-        if track.artist and track.title:
-            for a_cand, t_cand in (
-                (track.artist, track.title),
-                (_sanitize_name(track.artist), _sanitize_name(track.title)),
-            ):
-                pair = (_norm_text(a_cand), _norm_text(t_cand))
-                if pair in by_artist_title:
-                    matched_path = by_artist_title[pair]
-                    break
-
-        if matched_path is None and (not track.direct_url or track.artist):
-            stem_key = _norm_text(_sanitize_name(track.display_name))
-            if stem_key in by_stem:
-                matched_path = by_stem[stem_key]
-
-        if matched_path is not None:
-            existing.append((track, matched_path))
+    for idx, track in enumerate(tracks):
+        mp = matched_by_idx.get(idx)
+        if mp is not None:
+            existing.append((track, mp))
         else:
             pending.append(track)
 

@@ -7,10 +7,12 @@ import os
 import socket
 import sys
 import threading
+import time
 import webbrowser
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import replace
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Optional
@@ -36,15 +38,24 @@ from rich.text import Text
 
 from . import __version__
 from .config import (
+    SUPPORTED_BROWSERS,
     SUPPORTED_FORMATS,
     SUPPORTED_MEDIA_MODES,
     SUPPORTED_VIDEO_FORMATS,
     SUPPORTED_VIDEO_QUALITIES,
+    YT_DLP_AUDIO_FORMATS,
+    YT_DLP_VIDEO_FORMATS,
     AppConfig,
+    get_yt_dlp_version,
+    is_valid_audio_format,
+    is_valid_audio_quality,
+    is_valid_browser_spec,
+    is_valid_video_format,
     recommend_concurrent_downloads,
 )
 from .discography import DiscographyIndexer
-from .downloader import AudioDownloader, DownloadResult
+from .downloader import AudioDownloader, DownloadResult, is_systemic_error
+from .history import DownloadJobLog
 from .metadata import (
     MetadataResolver,
     TrackInfo,
@@ -125,12 +136,19 @@ def print_header(config: AppConfig) -> None:
         f"[bold]ffmpeg:[/bold] {'[green]OK[/green]' if ff_ok else '[red]NO[/red]'}",
         f"[bold]Spotify:[/bold] {sp_mode}",
     )
+    if config.cookies_file:
+        cookies_label = f"[green]archivo[/green]"
+    elif config.cookies_from_browser:
+        cookies_label = f"[green]{config.cookies_from_browser}[/green]"
+    else:
+        cookies_label = "[dim]No[/dim]"
     status.add_row(
         f"[bold]Salida:[/bold] [dim]{config.output_dir}[/dim]",
         f"[bold]Tags ID3:[/bold] {'Sí' if config.embed_metadata else 'No'}  "
         f"[bold]Carátula:[/bold] {'Sí' if config.embed_cover else 'No'}  "
         f"[bold]Hilos:[/bold] [cyan]{config.concurrent_downloads}[/cyan]",
-        f"[bold]Organización:[/bold] {'[green]Artista/Álbum[/green]' if config.organize_by_artist_album else '[dim]Carpeta plana[/dim]'}",
+        f"[bold]Organización:[/bold] {'[green]Artista/Álbum[/green]' if config.organize_by_artist_album else '[dim]Carpeta plana[/dim]'}  "
+        f"[bold]Cookies:[/bold] {cookies_label}",
     )
     console.print(Panel(status, title="[bold cyan]Estado actual[/bold cyan]", border_style="cyan"))
 
@@ -198,10 +216,19 @@ def show_tracks_preview(tracks: list[TrackInfo]) -> None:
     console.print(preview)
 
 
+def _target_extensions_for_config(config: AppConfig) -> set[str]:
+    if config.media_mode == "audio":
+        return {f".{config.audio_format.lower()}"}
+    if config.media_mode == "video":
+        return {f".{config.video_format.lower()}"}
+    return {f".{config.audio_format.lower()}", f".{config.video_format.lower()}"}
+
+
 def _filter_existing_before_download(tracks: list[TrackInfo], config: AppConfig) -> list[TrackInfo]:
     base_dir = Path(config.output_dir)
+    target_exts = _target_extensions_for_config(config)
     with console.status("[bold yellow]Escaneando descargas existentes...[/bold yellow]", spinner="dots"):
-        pending, existing = scan_existing_tracks(tracks, base_dir)
+        pending, existing = scan_existing_tracks(tracks, base_dir, target_exts=target_exts)
 
     if existing:
         skipped_table = Table(
@@ -243,13 +270,30 @@ class RemainingPercentColumn(ProgressColumn):
         )
 
 
-def run_download_queue(tracks: list[TrackInfo], config: AppConfig) -> list[DownloadResult]:
+def run_download_queue(
+    tracks: list[TrackInfo],
+    config: AppConfig,
+    source_label: str = "Descarga",
+    save_log: bool = False,
+) -> list[DownloadResult]:
     downloader = AudioDownloader(config)
     total = len(tracks)
     ordered_results: list[Optional[DownloadResult]] = [None] * total
     max_workers = max(1, min(int(config.concurrent_downloads or 1), max(1, total)))
     counter_lock = threading.Lock()
     completed_count = 0
+    consecutive_systemic = 0
+    cb_threshold = max(0, int(getattr(config, "circuit_breaker_threshold", 5) or 0))
+    abort_reason: Optional[str] = None
+    sleep_sec = max(0.0, float(getattr(config, "sleep_between_downloads", 0.0) or 0.0))
+
+    job_log: Optional[DownloadJobLog] = None
+    if save_log and total > 0:
+        job_log = DownloadJobLog.create(source_label, tracks, config)
+        try:
+            job_log.save()
+        except OSError:
+            job_log = None
 
     with Progress(
         SpinnerColumn(style="#f59e0b"),
@@ -274,29 +318,84 @@ def run_download_queue(tracks: list[TrackInfo], config: AppConfig) -> list[Downl
 
             try:
                 res = downloader.download_track(track, on_progress=_cb)
+                if sleep_sec > 0:
+                    time.sleep(sleep_sec)
             finally:
                 progress.remove_task(track_task)
             return idx, res
 
+        window_size = max_workers * 2
+        next_idx = 0
+        pending_futures: set[Future[tuple[int, DownloadResult]]] = set()
+
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            futures = [
-                executor.submit(_download_one, idx, track)
-                for idx, track in enumerate(tracks)
-            ]
-            for fut in as_completed(futures):
-                idx, res = fut.result()
-                ordered_results[idx] = res
-                with counter_lock:
-                    completed_count += 1
-                    done = completed_count
-                remaining = total - done
-                progress.advance(overall, 1)
-                progress.update(
-                    overall,
-                    description=f"[white]Cola total ({done}/{total} • faltan {remaining} • {max_workers} hilos)",
-                )
+            try:
+                while next_idx < total and len(pending_futures) < window_size:
+                    pending_futures.add(executor.submit(_download_one, next_idx, tracks[next_idx]))
+                    next_idx += 1
+
+                while pending_futures:
+                    done_futs, pending_futures = wait(pending_futures, return_when=FIRST_COMPLETED)
+                    for fut in done_futs:
+                        idx, res = fut.result()
+                        ordered_results[idx] = res
+                        if job_log is not None:
+                            job_log.mark_result(res.track, res.success, res.file_path, res.error)
+                        with counter_lock:
+                            completed_count += 1
+                            done = completed_count
+                            if res.success:
+                                consecutive_systemic = 0
+                            elif is_systemic_error(res.error):
+                                consecutive_systemic += 1
+                                if cb_threshold > 0 and consecutive_systemic >= cb_threshold and abort_reason is None:
+                                    abort_reason = res.error or "Errores sistémicos consecutivos"
+                            else:
+                                consecutive_systemic = 0
+                        if job_log is not None and done % 10 == 0:
+                            try:
+                                job_log.save()
+                            except OSError:
+                                pass
+                        remaining = total - done
+                        progress.advance(overall, 1)
+                        progress.update(
+                            overall,
+                            description=f"[white]Cola total ({done}/{total} • faltan {remaining} • {max_workers} hilos)",
+                        )
+
+                    while abort_reason is None and next_idx < total and len(pending_futures) < window_size:
+                        pending_futures.add(executor.submit(_download_one, next_idx, tracks[next_idx]))
+                        next_idx += 1
+            except KeyboardInterrupt:
+                abort_reason = "Interrumpido por el usuario (Ctrl+C)."
+                for f in pending_futures:
+                    f.cancel()
+
+    if job_log is not None:
+        try:
+            job_log.save()
+        except OSError:
+            pass
 
     results = [r for r in ordered_results if r is not None]
+    aborted_count = total - len(results)
+
+    if abort_reason is not None and aborted_count > 0:
+        console.print(
+            Panel(
+                f"[bold yellow]Cola detenida de forma segura tras {completed_count}/{total} pistas.[/bold yellow]\n"
+                f"[dim]Motivo: {abort_reason}[/dim]\n"
+                f"Pistas sin intentar: {aborted_count}. "
+                + (
+                    f"Log guardado en [cyan]{job_log.log_path}[/cyan] — puedes reanudar con [bold]nmpfs --retry-last[/bold]."
+                    if job_log is not None
+                    else "Corrige el problema y vuelve a ejecutar."
+                ),
+                title="[bold red]Protección de cola (Circuit Breaker)[/bold red]",
+                border_style="red",
+            )
+        )
 
     ok_count = sum(1 for r in results if r.success)
     fail_count = len(results) - ok_count
@@ -308,6 +407,12 @@ def run_download_queue(tracks: list[TrackInfo], config: AppConfig) -> list[Downl
     for r in results:
         if r.success:
             summary.add_row("[green]OK[/green]", r.track.display_name, str(r.file_path or ""))
+        elif r.extra_files:
+            summary.add_row(
+                "[yellow]PARCIAL[/yellow]",
+                r.track.display_name,
+                f"Guardado: {r.extra_files[0]} | Error: {r.error or 'Error desconocido'}",
+            )
         else:
             summary.add_row("[red]ERROR[/red]", r.track.display_name, r.error or "Error desconocido")
 
@@ -315,8 +420,13 @@ def run_download_queue(tracks: list[TrackInfo], config: AppConfig) -> list[Downl
     console.print(
         f"\n[bold green]Completadas:[/bold green] {ok_count}  "
         f"[bold red]Fallidas:[/bold red] {fail_count}  "
-        f"[bold]Carpeta:[/bold] {config.output_dir}"
+        + (f"[bold yellow]Omitidas (pausa):[/bold yellow] {aborted_count}  " if aborted_count else "")
+        + f"[bold]Carpeta:[/bold] {config.output_dir}"
     )
+    if job_log is not None and (fail_count > 0 or aborted_count > 0):
+        console.print(
+            f"[dim]Puedes reintentar solo pendientes/fallidas con: [bold]python -m nmpfs --retry-last[/bold][/dim]"
+        )
     return results
 
 
@@ -482,28 +592,55 @@ def _prompt_pre_download_config(config: AppConfig) -> Optional[AppConfig]:
     embed_meta = config.embed_metadata
     embed_cov = config.embed_cover
     jobs = config.concurrent_downloads
+    cookies_browser = config.cookies_from_browser
+    cookies_file = config.cookies_file
 
     if mode in ("audio", "both"):
-        raw_afmt = Prompt.ask(
-            f"Formato de audio ({', '.join(SUPPORTED_FORMATS)} o personalizado)",
-            default=config.audio_format,
-        ).strip().lower()
-        if raw_afmt:
-            audio_fmt = raw_afmt
-        raw_aqual = Prompt.ask(
-            "Calidad de audio (0 = máxima VBR, 320K, 256K, 192K, 128K, etc.)",
-            default=config.audio_quality,
-        ).strip()
-        if raw_aqual:
-            audio_qual = raw_aqual
+        valid_audio_label = ", ".join(dict.fromkeys((*SUPPORTED_FORMATS, *YT_DLP_AUDIO_FORMATS)))
+        while True:
+            raw_afmt = Prompt.ask(
+                f"Formato de audio ({', '.join(SUPPORTED_FORMATS)} o personalizado)",
+                default=config.audio_format,
+            ).strip().lower()
+            if not raw_afmt:
+                break
+            if is_valid_audio_format(raw_afmt):
+                audio_fmt = raw_afmt
+                break
+            console.print(
+                f"[yellow]Aviso: '{raw_afmt}' no es un formato de audio válido para yt-dlp "
+                f"(provocaría código 2). Soportados: {valid_audio_label}.[/yellow]"
+            )
+        while True:
+            raw_aqual = Prompt.ask(
+                "Calidad de audio (0 = máxima VBR, 0-10, 320K, 256K, 192K, 128K)",
+                default=config.audio_quality,
+            ).strip()
+            if not raw_aqual:
+                break
+            if is_valid_audio_quality(raw_aqual):
+                audio_qual = raw_aqual
+                break
+            console.print(
+                f"[yellow]Calidad inválida: '{raw_aqual}'. Usa 0-10 (VBR) o bitrate como 128K, 192K, 320K.[/yellow]"
+            )
 
     if mode in ("video", "both"):
-        raw_vfmt = Prompt.ask(
-            f"Formato de video ({', '.join(SUPPORTED_VIDEO_FORMATS)} o personalizado)",
-            default=config.video_format,
-        ).strip().lower()
-        if raw_vfmt:
-            video_fmt = raw_vfmt
+        valid_video_label = ", ".join(YT_DLP_VIDEO_FORMATS)
+        while True:
+            raw_vfmt = Prompt.ask(
+                f"Formato de video ({', '.join(SUPPORTED_VIDEO_FORMATS)} o personalizado)",
+                default=config.video_format,
+            ).strip().lower()
+            if not raw_vfmt:
+                break
+            if is_valid_video_format(raw_vfmt):
+                video_fmt = raw_vfmt
+                break
+            console.print(
+                f"[yellow]Aviso: '{raw_vfmt}' no es un formato de video válido para yt-dlp "
+                f"(provocaría código 2). Soportados: {valid_video_label}.[/yellow]"
+            )
         raw_vqual = Prompt.ask(
             f"Resolución máxima de video ({', '.join(SUPPORTED_VIDEO_QUALITIES)} o altura en px)",
             default=config.video_quality,
@@ -511,7 +648,7 @@ def _prompt_pre_download_config(config: AppConfig) -> Optional[AppConfig]:
         if raw_vqual:
             video_qual = raw_vqual
 
-    if Confirm.ask("¿Personalizar opciones avanzadas (carpeta, Artista/Álbum, tags, hilos)?", default=False):
+    if Confirm.ask("¿Personalizar opciones avanzadas (carpeta, Artista/Álbum, tags, hilos, cookies)?", default=False):
         raw_out = Prompt.ask("Carpeta de salida", default=out_dir).strip()
         if raw_out:
             out_dir = str(Path(raw_out).expanduser())
@@ -530,6 +667,8 @@ def _prompt_pre_download_config(config: AppConfig) -> Optional[AppConfig]:
                 jobs = max(1, int(raw_jobs))
             except ValueError:
                 pass
+        cookies_browser = _prompt_cookies_from_browser(cookies_browser)
+        cookies_file = _prompt_cookies_file(cookies_file)
 
     custom_cfg = replace(
         config,
@@ -543,6 +682,8 @@ def _prompt_pre_download_config(config: AppConfig) -> Optional[AppConfig]:
         embed_metadata=embed_meta,
         embed_cover=embed_cov,
         concurrent_downloads=jobs,
+        cookies_from_browser=cookies_browser,
+        cookies_file=cookies_file,
     )
 
     if Confirm.ask("¿Guardar esta configuración personalizada como predeterminada?", default=False):
@@ -556,19 +697,59 @@ def _prompt_pre_download_config(config: AppConfig) -> Optional[AppConfig]:
         config.embed_metadata = custom_cfg.embed_metadata
         config.embed_cover = custom_cfg.embed_cover
         config.concurrent_downloads = custom_cfg.concurrent_downloads
+        config.cookies_from_browser = custom_cfg.cookies_from_browser
+        config.cookies_file = custom_cfg.cookies_file
         config.save()
         console.print("[green]Configuración personalizada guardada.[/green]")
 
     return custom_cfg
 
 
-def _confirm_and_download(tracks: list[TrackInfo], config: AppConfig, auto_confirm: bool = False) -> None:
+def _prompt_cookies_file(current: str) -> str:
+    """Solicita y valida una ruta opcional a un archivo cookies.txt (formato Netscape)."""
+    while True:
+        raw = Prompt.ask(
+            "Ruta de archivo cookies.txt para yt-dlp (opcional, tiene prioridad sobre navegador; vacío o 'ninguno' = desactivar)",
+            default=current,
+        ).strip().strip('"')
+        if not raw or raw.lower() in ("ninguno", "none", "no", "off"):
+            return ""
+        p = Path(raw).expanduser()
+        if p.is_file():
+            return str(p)
+        console.print(f"[yellow]No se encontró el archivo cookies.txt: '{p}'.[/yellow]")
+
+
+def _prompt_cookies_from_browser(current: str) -> str:
+    """Solicita y valida el navegador para yt-dlp --cookies-from-browser."""
+    browsers_label = ", ".join(SUPPORTED_BROWSERS)
+    while True:
+        raw = Prompt.ask(
+            f"Cookies del navegador para yt-dlp ({browsers_label}; vacío o 'ninguno' = desactivar)",
+            default=current,
+        ).strip()
+        if not raw or raw.lower() in ("ninguno", "none", "no", "off"):
+            return ""
+        if is_valid_browser_spec(raw):
+            return raw
+        console.print(
+            f"[yellow]Navegador no válido: '{raw}'. Usa uno de: {browsers_label} "
+            "(opcional ':perfil', ej. firefox:default).[/yellow]"
+        )
+
+
+def _confirm_and_download(
+    tracks: list[TrackInfo],
+    config: AppConfig,
+    auto_confirm: bool = False,
+    source_label: str = "Descarga",
+) -> None:
     if auto_confirm:
-        run_download_queue(tracks, config)
+        run_download_queue(tracks, config, source_label=source_label, save_log=True)
         return
     chosen_cfg = _prompt_pre_download_config(config)
     if chosen_cfg is not None:
-        run_download_queue(tracks, chosen_cfg)
+        run_download_queue(tracks, chosen_cfg, source_label=source_label, save_log=True)
 
 
 def handle_single_or_playlist(
@@ -602,6 +783,9 @@ def handle_single_or_playlist(
         except Exception as exc:
             console.print(f"[bold red]Error al resolver metadatos:[/bold red] {exc}")
             return
+    if resolver.refresh_token_changed and resolver.refresh_token:
+        config.spotify_refresh_token = resolver.refresh_token
+        config.save()
 
     if res.warning:
         console.print(
@@ -638,7 +822,7 @@ def handle_single_or_playlist(
         console.print("[green]Todas las pistas ya existen en la carpeta de descargas. Nada que descargar.[/green]")
         return
 
-    _confirm_and_download(tracks, config, auto_confirm=auto_confirm)
+    _confirm_and_download(tracks, config, auto_confirm=auto_confirm, source_label=target)
 
 
 def handle_internal_search(
@@ -707,7 +891,7 @@ def handle_internal_search(
         console.print("[green]Todas las pistas seleccionadas ya existen en la carpeta de descargas.[/green]")
         return
 
-    _confirm_and_download(selected, config, auto_confirm=auto_confirm)
+    _confirm_and_download(selected, config, auto_confirm=auto_confirm, source_label=f"search:{query}")
 
 
 def handle_discography(
@@ -808,7 +992,7 @@ def handle_discography(
         console.print("[green]Todas las pistas de esta selección ya existen en tu carpeta.[/green]")
         return
 
-    _confirm_and_download(all_tracks, config, auto_confirm=auto_confirm)
+    _confirm_and_download(all_tracks, config, auto_confirm=auto_confirm, source_label=f"discography:{chosen_artist.name}")
 
 
 def handle_batch_file(
@@ -855,6 +1039,9 @@ def handle_batch_file(
                 all_tracks.extend(res.tracks)
             except Exception as exc:
                 console.print(f"[red]Omitido '{ln}': {exc}[/red]")
+    if resolver.refresh_token_changed and resolver.refresh_token:
+        config.spotify_refresh_token = resolver.refresh_token
+        config.save()
 
     if not all_tracks:
         console.print("[yellow]No se resolvieron pistas válidas.[/yellow]")
@@ -866,7 +1053,7 @@ def handle_batch_file(
         return
 
     show_tracks_preview(all_tracks)
-    _confirm_and_download(all_tracks, config, auto_confirm=auto_confirm)
+    _confirm_and_download(all_tracks, config, auto_confirm=auto_confirm, source_label=f"batch:{p.name}")
 
 
 def handle_format_settings(config: AppConfig) -> None:
@@ -889,22 +1076,36 @@ def handle_format_settings(config: AppConfig) -> None:
         )
         if fmt == "0":
             return
-        quality = Prompt.ask(
-            "Calidad de audio (0 = máxima VBR, 192K, 320K, etc. | 'volver' para cancelar)",
-            default=config.audio_quality,
-        ).strip()
-        if quality.lower() in ("volver", "menu", "m"):
-            return
+        while True:
+            quality = Prompt.ask(
+                "Calidad de audio (0 = máxima VBR, 0-10, 192K, 320K | 'volver' para cancelar)",
+                default=config.audio_quality,
+            ).strip()
+            if quality.lower() in ("volver", "menu", "m"):
+                return
+            if not quality or is_valid_audio_quality(quality):
+                break
+            console.print(
+                f"[yellow]Calidad inválida: '{quality}'. Usa 0-10 (VBR) o bitrate como 128K, 192K, 320K.[/yellow]"
+            )
 
     v_fmt = config.video_format
     v_qual = config.video_quality
     if mode in ("video", "both"):
-        v_fmt = Prompt.ask(
-            f"Formato de video ({', '.join(SUPPORTED_VIDEO_FORMATS)} o '0' para volver)",
-            default=config.video_format,
-        ).strip().lower()
-        if v_fmt == "0":
-            return
+        valid_video_label = ", ".join(YT_DLP_VIDEO_FORMATS)
+        while True:
+            v_fmt = Prompt.ask(
+                f"Formato de video ({', '.join(SUPPORTED_VIDEO_FORMATS)} o '0' para volver)",
+                default=config.video_format,
+            ).strip().lower()
+            if v_fmt == "0":
+                return
+            if is_valid_video_format(v_fmt):
+                break
+            console.print(
+                f"[yellow]Aviso: '{v_fmt}' no es un formato de video válido para yt-dlp. "
+                f"Soportados: {valid_video_label}.[/yellow]"
+            )
         v_qual = Prompt.ask(
             f"Resolución máxima de video ({', '.join(SUPPORTED_VIDEO_QUALITIES)} o altura en px | '0' para volver)",
             default=config.video_quality,
@@ -962,6 +1163,8 @@ def handle_output_settings(config: AppConfig) -> None:
             config.concurrent_downloads = max(1, int(jobs_raw))
         except ValueError:
             pass
+    config.cookies_from_browser = _prompt_cookies_from_browser(config.cookies_from_browser)
+    config.cookies_file = _prompt_cookies_file(config.cookies_file)
     config.save()
     console.print("[green]Preferencias guardadas.[/green]")
 
@@ -1099,7 +1302,6 @@ def _run_spotify_pkce_login(client_id: str) -> Optional[str]:
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             super().server_bind()
 
-    import socket
     server = None
     try:
         server = _ReusableHTTPServer(("127.0.0.1", 8888), _CallbackHandler)
@@ -1187,9 +1389,25 @@ def handle_spotify_credentials(config: AppConfig) -> None:
     console.print("[green]Credenciales guardadas.[/green]")
 
 
+def _is_yt_dlp_outdated(version: Optional[str], max_days: int = 90) -> bool:
+    if not version:
+        return False
+    parts = version.split(".")
+    if len(parts) < 3:
+        return False
+    try:
+        dt = datetime(int(parts[0]), int(parts[1]), int(parts[2]), tzinfo=timezone.utc)
+        return (datetime.now(timezone.utc) - dt).days > max_days
+    except ValueError:
+        return False
+
+
 def run_doctor(config: AppConfig) -> None:
     yt = config.resolved_yt_dlp()
+    yt_ver = get_yt_dlp_version(yt)
+    yt_stale = _is_yt_dlp_outdated(yt_ver)
     ff = config.resolved_ffmpeg()
+    js_rt = config.resolved_js_runtime()
     doc = Table(title="[bold cyan]Diagnóstico del sistema[/bold cyan]", box=box.ROUNDED, expand=True)
     doc.add_column("Componente", style="bold white")
     doc.add_column("Estado", width=12)
@@ -1202,13 +1420,42 @@ def run_doctor(config: AppConfig) -> None:
         else "No encontrado en PATH ni en ./bin"
     )
     doc.add_row("Python", "[green]OK[/green]", sys.version.split()[0])
-    doc.add_row("yt-dlp", "[green]OK[/green]" if yt else "[red]FALTA[/red]", yt or yt_hint)
+    if yt:
+        ver_label = f"{yt} (v{yt_ver})" if yt_ver else yt
+        if yt_stale:
+            doc.add_row(
+                "yt-dlp",
+                "[yellow]VIEJO[/yellow]",
+                f"{ver_label} — >90 días; actualiza con: pip install -U \"yt-dlp[default]\"",
+            )
+        else:
+            doc.add_row("yt-dlp", "[green]OK[/green]", ver_label)
+    else:
+        doc.add_row("yt-dlp", "[red]FALTA[/red]", yt_hint)
+    doc.add_row(
+        "JS Runtime",
+        "[green]OK[/green]" if js_rt else "[yellow]FALTA[/yellow]",
+        f"{js_rt} (con ejs:github para YouTube)"
+        if js_rt
+        else "No encontrado (instala node o deno para evitar 'Requested format is not available')",
+    )
     doc.add_row("ffmpeg", "[green]OK[/green]" if ff else "[red]FALTA[/red]", ff or ff_hint)
     doc.add_row("Carpeta salida", "[green]OK[/green]", config.output_dir)
     doc.add_row(
         "Organización",
         "[green]OK[/green]",
         "Artista/Álbum" if config.organize_by_artist_album else "Carpeta plana",
+    )
+    doc.add_row(
+        "Cookies navegador",
+        "[green]OK[/green]" if config.cookies_from_browser else "[dim]NO[/dim]",
+        config.cookies_from_browser or "Desactivado (útil si YouTube pide confirmar que no eres un bot)",
+    )
+    cookies_file_ok = bool(config.cookies_file) and Path(config.cookies_file).expanduser().is_file()
+    doc.add_row(
+        "Archivo cookies.txt",
+        "[green]OK[/green]" if cookies_file_ok else ("[red]FALTA[/red]" if config.cookies_file else "[dim]NO[/dim]"),
+        config.cookies_file or "Desactivado (recomendado en Windows si Chrome bloquea su base de cookies)",
     )
     report = recommend_concurrent_downloads(Path(config.output_dir))
     ram_txt = (
@@ -1292,6 +1539,31 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--video-quality", choices=SUPPORTED_VIDEO_QUALITIES, help="Resolución máxima de video")
     parser.add_argument("-o", "--output", help="Carpeta de salida")
     parser.add_argument("-j", "--jobs", type=int, help="Número de descargas simultáneas (hilos)")
+    parser.add_argument(
+        "--cookies-from-browser",
+        dest="cookies_from_browser",
+        help="Navegador para extraer cookies en yt-dlp (ej. chrome, edge, firefox)",
+    )
+    parser.add_argument(
+        "--cookies",
+        dest="cookies_file",
+        help="Ruta a un archivo cookies.txt (formato Netscape) para yt-dlp",
+    )
+    parser.add_argument(
+        "--retry-last",
+        action="store_true",
+        help="Reintentar únicamente las pistas pendientes o fallidas del último trabajo",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=int,
+        help="Tiempo máximo en segundos por pista (por defecto 300)",
+    )
+    parser.add_argument(
+        "--sleep",
+        type=float,
+        help="Pausa en segundos entre descargas para evitar rate limits",
+    )
     parser.add_argument("--no-tags", action="store_true", help="No incrustar metadatos ni carátula")
     parser.add_argument("--doctor", action="store_true", help="Verificar dependencias (yt-dlp/ffmpeg)")
     parser.add_argument("-y", "--yes", action="store_true", help="Confirmar descarga automáticamente")
@@ -1318,12 +1590,55 @@ def main(argv: Optional[list[str]] = None) -> int:
         config.output_dir = str(Path(args.output).expanduser())
     if args.jobs:
         config.concurrent_downloads = max(1, args.jobs)
+    if args.cookies_from_browser is not None:
+        browser = args.cookies_from_browser.strip()
+        if browser.lower() in ("ninguno", "none", "no", "off"):
+            browser = ""
+        if browser and not is_valid_browser_spec(browser):
+            console.print(
+                f"[bold red]Navegador inválido para --cookies-from-browser:[/bold red] {browser}\n"
+                f"[dim]Soportados: {', '.join(SUPPORTED_BROWSERS)}[/dim]"
+            )
+            return 2
+        config.cookies_from_browser = browser
+    if args.cookies_file is not None:
+        cfile = args.cookies_file.strip().strip('"')
+        if cfile.lower() in ("ninguno", "none", "no", "off"):
+            cfile = ""
+        if cfile and not Path(cfile).expanduser().is_file():
+            console.print(f"[bold red]Archivo cookies.txt no encontrado:[/bold red] {cfile}")
+            return 2
+        config.cookies_file = str(Path(cfile).expanduser()) if cfile else ""
+    if args.timeout is not None:
+        config.download_timeout_sec = max(30, args.timeout)
+    if args.sleep is not None:
+        config.sleep_between_downloads = max(0.0, args.sleep)
     if args.no_tags:
         config.embed_metadata = False
         config.embed_cover = False
 
     if args.doctor:
         run_doctor(config)
+        return 0
+    if args.retry_last:
+        last_job = DownloadJobLog.load_latest()
+        if not last_job:
+            console.print("[yellow]No hay ningún trabajo previo guardado en ~/.nmpfs/logs/latest_job.json.[/yellow]")
+            return 1
+        last_job.validate_against_disk()
+        pending = last_job.retryable_tracks()
+        if not pending:
+            console.print("[green]No quedan pistas pendientes ni fallidas en el último trabajo.[/green]")
+            return 0
+        console.print(
+            f"[cyan]Reintentando {len(pending)} pista(s) pendiente(s)/fallida(s) de:[/cyan] {last_job.source_label}"
+        )
+        _confirm_and_download(
+            pending,
+            config,
+            auto_confirm=args.yes,
+            source_label=f"retry:{last_job.source_label}",
+        )
         return 0
     if args.search:
         handle_internal_search(config, args.search, auto_confirm=args.yes, interactive=False)
