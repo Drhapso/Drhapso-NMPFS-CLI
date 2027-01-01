@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.os.Build
 import com.drhapso.nmpfs.core.AppUpdater
+import com.drhapso.nmpfs.core.AudioPlayerManager
 import com.drhapso.nmpfs.core.DiscographyIndexer
 import com.drhapso.nmpfs.core.DownloadEngine
+import com.drhapso.nmpfs.core.LibraryRepository
 import com.drhapso.nmpfs.core.MediaSearcher
 import com.drhapso.nmpfs.core.MediaStorePublisher
 import com.drhapso.nmpfs.core.MetadataResolver
@@ -28,6 +30,8 @@ class AppContainer(app: Application) {
     val mediaSearcher = MediaSearcher(downloadEngine, ytMusicClient)
     val discographyIndexer = DiscographyIndexer()
     val appUpdater = AppUpdater(app)
+    val libraryRepository = LibraryRepository(app)
+    val audioPlayer = AudioPlayerManager(app)
 }
 
 class NmpfsApp : Application() {

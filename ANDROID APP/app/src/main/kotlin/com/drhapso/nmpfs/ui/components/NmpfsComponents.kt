@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -517,6 +518,7 @@ fun ObsidianBottomBar(
         listOf(
             NavEntry("Descargar", Icons.Default.Download),
             NavEntry("Explorar", Icons.Default.Explore),
+            NavEntry("Biblioteca", Icons.Default.LibraryMusic),
             NavEntry("Cola", Icons.AutoMirrored.Filled.QueueMusic),
             NavEntry("Ajustes", Icons.Default.Settings),
         )
@@ -532,7 +534,7 @@ fun ObsidianBottomBar(
                 modifier = Modifier
                     .fillMaxWidth()
                     .windowInsetsPadding(WindowInsets.navigationBars)
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                    .padding(horizontal = 4.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -561,7 +563,7 @@ fun ObsidianBottomBar(
                     ) {
                         Box(
                             modifier = Modifier
-                                .width(52.dp)
+                                .width(44.dp)
                                 .height(30.dp)
                                 .clip(NmpfsUiDefaults.PillShape)
                                 .drawBehind { drawRect(color = pillColor) },
@@ -573,11 +575,11 @@ fun ObsidianBottomBar(
                                 tint = tint,
                                 modifier = Modifier.size(20.dp),
                             )
-                            if (idx == 2 && queueBadgeCount > 0) {
+                            if (idx == 3 && queueBadgeCount > 0) {
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
-                                        .padding(end = 10.dp, top = 4.dp)
+                                        .padding(end = 6.dp, top = 4.dp)
                                         .size(7.dp)
                                         .clip(CircleShape)
                                         .background(if (queueIsRunning) AmberPrimary else ErrorRed)
@@ -589,6 +591,8 @@ fun ObsidianBottomBar(
                             text = entry.label,
                             style = MaterialTheme.typography.labelSmall,
                             color = tint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                 }

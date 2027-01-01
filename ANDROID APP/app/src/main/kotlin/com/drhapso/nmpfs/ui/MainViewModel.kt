@@ -15,7 +15,11 @@ import com.drhapso.nmpfs.core.AlbumRelease
 import com.drhapso.nmpfs.core.AppUpdateInfo
 import com.drhapso.nmpfs.core.AppUpdater
 import com.drhapso.nmpfs.core.ArtistCandidate
+import com.drhapso.nmpfs.core.AudioPlayerState
 import com.drhapso.nmpfs.core.CookieExporter
+import com.drhapso.nmpfs.core.LibraryFolderSummary
+import com.drhapso.nmpfs.core.LibraryMediaItem
+import com.drhapso.nmpfs.core.LibraryRepository
 import com.drhapso.nmpfs.core.MediaSearchResult
 import com.drhapso.nmpfs.core.MetadataResolver
 import com.drhapso.nmpfs.core.SearchPlatform
@@ -25,6 +29,7 @@ import com.drhapso.nmpfs.data.AppSettings
 import com.drhapso.nmpfs.data.DoctorReport
 import com.drhapso.nmpfs.data.DownloadQueueState
 import com.drhapso.nmpfs.data.FormatDefaults
+import com.drhapso.nmpfs.data.JobTrackEntry
 import com.drhapso.nmpfs.data.TrackInfo
 import com.drhapso.nmpfs.service.DownloadService
 import kotlinx.coroutines.Dispatchers
@@ -113,6 +118,41 @@ data class ExploreUiState(
         }
 }
 
+enum class LibraryFilter(val label: String) {
+    ALL("Todos"),
+    AUDIO("Audio"),
+    VIDEO("Video"),
+}
+
+data class LibraryUiState(
+    val items: List<LibraryMediaItem> = emptyList(),
+    val query: String = "",
+    val filter: LibraryFilter = LibraryFilter.ALL,
+    val showFolders: Boolean = false,
+    val selectedFolderPath: String? = null,
+    val isLoading: Boolean = false,
+) {
+    private val mediaFiltered: List<LibraryMediaItem>
+        get() = items.filter { item ->
+            val okType = when (filter) {
+                LibraryFilter.ALL -> true
+                LibraryFilter.AUDIO -> !item.isVideo
+                LibraryFilter.VIDEO -> item.isVideo
+            }
+            okType && LibraryRepository.matchesQuery(item, query)
+        }
+
+    val folders: List<LibraryFolderSummary>
+        get() = LibraryRepository.buildFolders(mediaFiltered)
+
+    val filteredItems: List<LibraryMediaItem>
+        get() = if (selectedFolderPath != null) {
+            mediaFiltered.filter { it.folderLabel == selectedFolderPath }
+        } else {
+            mediaFiltered
+        }
+}
+
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as NmpfsApp
     private val container = app.container
@@ -121,12 +161,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.Eagerly, AppSettings())
 
     val queueState: StateFlow<DownloadQueueState> = DownloadService.state
+    val playerState: StateFlow<AudioPlayerState> = container.audioPlayer.state
 
     private val _uiState = MutableStateFlow(HomeUiState())
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
 
     private val _exploreState = MutableStateFlow(ExploreUiState())
     val exploreState: StateFlow<ExploreUiState> = _exploreState.asStateFlow()
+
+    private val _libraryState = MutableStateFlow(LibraryUiState())
+    val libraryState: StateFlow<LibraryUiState> = _libraryState.asStateFlow()
 
     private val _updateState = MutableStateFlow<UpdateUiState>(UpdateUiState.Idle)
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
@@ -899,4 +943,83 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (st is UpdateUiState.Downloading) return
         _updateState.value = UpdateUiState.Idle
     }
+
+    // --- Biblioteca local y reproductor integrado ---
+
+    fun refreshLibrary() {
+        viewModelScope.launch {
+            _libraryState.update { it.copy(isLoading = true) }
+            val loaded = container.libraryRepository.loadAll()
+            _libraryState.update { it.copy(items = loaded, isLoading = false) }
+        }
+    }
+
+    fun onLibraryQueryChange(value: String) {
+        _libraryState.update { it.copy(query = value) }
+    }
+
+    fun setLibraryFilter(filter: LibraryFilter) {
+        _libraryState.update { it.copy(filter = filter) }
+    }
+
+    fun setLibraryFoldersMode(enabled: Boolean) {
+        _libraryState.update { it.copy(showFolders = enabled) }
+    }
+
+    fun selectLibraryFolder(path: String?) {
+        _libraryState.update { it.copy(selectedFolderPath = path) }
+    }
+
+    fun playLibraryItem(item: LibraryMediaItem, queue: List<LibraryMediaItem>) {
+        if (item.isVideo) {
+            openLibraryExternal(item)
+            return
+        }
+        val idx = queue.indexOfFirst { it.uri == item.uri }.coerceAtLeast(0)
+        container.audioPlayer.playQueue(queue, idx)
+    }
+
+    fun playQueueEntry(entry: JobTrackEntry) {
+        val outPath = entry.outputPath
+        if (outPath.isBlank()) return
+        viewModelScope.launch {
+            var currentItems = _libraryState.value.items
+            var match = container.libraryRepository.findMatchForOutputPath(outPath, currentItems)
+            if (match == null) {
+                currentItems = container.libraryRepository.loadAll()
+                _libraryState.update { it.copy(items = currentItems) }
+                match = container.libraryRepository.findMatchForOutputPath(outPath, currentItems)
+            }
+            if (match == null) {
+                _uiState.update { it.copy(error = "No se encontró el archivo en la biblioteca ($outPath).") }
+                return@launch
+            }
+            if (match.isVideo) {
+                openLibraryExternal(match)
+            } else {
+                container.audioPlayer.playSingle(match)
+            }
+        }
+    }
+
+    fun openLibraryExternal(item: LibraryMediaItem) {
+        container.libraryRepository.openExternal(item).onFailure { exc ->
+            _uiState.update { it.copy(error = "No hay app para abrir '${item.displayName}': ${exc.message}") }
+        }
+    }
+
+    fun openDownloadFolder(relativePath: String = "Music/NMPFS") {
+        container.libraryRepository.openDownloadFolder(relativePath)
+            .onFailure {
+                _uiState.update {
+                    it.copy(message = "Carpeta de descargas: $relativePath (no se encontró explorador compatible).")
+                }
+            }
+    }
+
+    fun togglePlayPause() = container.audioPlayer.togglePlayPause()
+    fun seekPlayer(positionMs: Long) = container.audioPlayer.seekTo(positionMs)
+    fun playerNext() = container.audioPlayer.next()
+    fun playerPrev() = container.audioPlayer.previous()
+    fun closePlayer() = container.audioPlayer.stopAndClose()
 }

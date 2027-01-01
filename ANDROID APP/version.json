@@ -1,21 +1,21 @@
 {
-  "versionCode": 1,
-  "versionName": "1.0.0",
-  "changelog": "En esta nueva release, integramos mejoras en el buscador CLI y una version 1.0 de la app para android",
-  "telegramUrl": "https://t.me/appsBK/203",
-  "releasePageUrl": "https://github.com/Drhapso/Drhapso-NMPFS-CLI/releases/tag/V.2.0",
-  "apks": {
-    "arm64-v8a": {
-      "url": "https://github.com/Drhapso/Drhapso-NMPFS-CLI/releases/download/V.2.0/NMPFS-v1.0.0-arm64-v8a.apk",
-      "sha256": "ae21a19fb1d960b9e7d2120d40b10f2be13f44ab0d835e30460ad70281e96037"
-    },
-    "armeabi-v7a": {
-      "url": "https://github.com/Drhapso/Drhapso-NMPFS-CLI/releases/download/V.2.0/NMPFS-v1.0.0-armeabi-v7a.apk",
-      "sha256": "fe37e3fc725c0071a99666f4cdce93854b85228ea2a7e346c777af658e66e776"
-    },
-    "x86_64": {
-      "url": "https://github.com/Drhapso/Drhapso-NMPFS-CLI/releases/download/V.2.0/NMPFS-v1.0.0-x86_64.apk",
-      "sha256": "116fcb938a2a7c506a35263081269ddf597a36ef63c465d804f25d8a15e49e42"
-    }
-  }
+    "versionCode":  2,
+    "versionName":  "1.1.0",
+    "changelog":  "Añadidas mejoras de reproduccion in-app y busquedas mas eficientes",
+    "telegramUrl":  "https://t.me/appsBK/204",
+    "releasePageUrl":  "https://github.com/Drhapso/Drhapso-NMPFS-CLI/releases/tag/V2.0.0.1",
+    "apks":  {
+                 "arm64-v8a":  {
+                                   "url":  "https://github.com/Drhapso/Drhapso-NMPFS-CLI/releases/download/V2.0.0.1/NMPFS-v1.0.0-arm64-v8a.apk",
+                                   "sha256":  "5649a896c233241a9a32515265ffd98a1e91a5485ee489e7af3720a5fd8669b0"
+                               },
+                 "armeabi-v7a":  {
+                                     "url":  "https://github.com/Drhapso/Drhapso-NMPFS-CLI/releases/download/V2.0.0.1/NMPFS-v1.0.0-armeabi-v7a.apk",
+                                     "sha256":  "6503a848f1b8258c67b445fbbffbbf5b1d3a11fc492393b503a1df89935e9515"
+                                 },
+                 "x86_64":  {
+                                "url":  "https://github.com/Drhapso/Drhapso-NMPFS-CLI/releases/download/V2.0.0.1/NMPFS-v1.0.0-x86_64.apk",
+                                "sha256":  "a5f078c481999ff8d71ceb9f6102730b18beb25c7a69c005517d20d49a4a4831"
+                            }
+             }
 }

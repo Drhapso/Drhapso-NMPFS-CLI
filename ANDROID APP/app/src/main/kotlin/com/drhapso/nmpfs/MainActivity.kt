@@ -75,11 +75,13 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.drhapso.nmpfs.core.UpdateUiState
 import com.drhapso.nmpfs.ui.MainViewModel
+import com.drhapso.nmpfs.ui.components.MiniPlayerBar
 import com.drhapso.nmpfs.ui.components.ObsidianBottomBar
 import com.drhapso.nmpfs.ui.components.NmpfsUiDefaults
 import com.drhapso.nmpfs.ui.screens.CookieWebViewScreen
 import com.drhapso.nmpfs.ui.screens.ExploreScreen
 import com.drhapso.nmpfs.ui.screens.HomeScreen
+import com.drhapso.nmpfs.ui.screens.LibraryScreen
 import com.drhapso.nmpfs.ui.screens.QueueScreen
 import com.drhapso.nmpfs.ui.screens.SettingsScreen
 import com.drhapso.nmpfs.ui.theme.AmberOnPrimary
@@ -116,6 +118,8 @@ class MainActivity : ComponentActivity() {
             NMPFSTheme {
                 val uiState by viewModel.uiState.collectAsStateWithLifecycle()
                 val exploreState by viewModel.exploreState.collectAsStateWithLifecycle()
+                val libraryState by viewModel.libraryState.collectAsStateWithLifecycle()
+                val playerState by viewModel.playerState.collectAsStateWithLifecycle()
                 val settings by viewModel.settings.collectAsStateWithLifecycle()
                 val queueState by viewModel.queueState.collectAsStateWithLifecycle()
                 val updateState by viewModel.updateState.collectAsStateWithLifecycle()
@@ -130,8 +134,8 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                LaunchedEffect(uiState.message, uiState.error) {
-                    val text = uiState.error ?: uiState.message
+                LaunchedEffect(uiState.message, uiState.error, playerState.error) {
+                    val text = uiState.error ?: playerState.error ?: uiState.message
                     if (!text.isNullOrBlank()) {
                         snackbarHostState.showSnackbar(text)
                         viewModel.clearMessage()
@@ -150,12 +154,28 @@ class MainActivity : ComponentActivity() {
                             containerColor = ObsidianBg,
                             snackbarHost = { SnackbarHost(snackbarHostState) },
                             bottomBar = {
-                                ObsidianBottomBar(
-                                    selectedTab = selectedTab,
-                                    queueBadgeCount = if (queueState.isRunning) queueState.pendingCount else queueState.failedCount,
-                                    queueIsRunning = queueState.isRunning,
-                                    onTabSelected = { selectedTab = it },
-                                )
+                                Column(modifier = Modifier.background(ObsidianBg)) {
+                                    AnimatedVisibility(
+                                        visible = playerState.currentItem != null,
+                                        enter = fadeIn(tween(180)),
+                                        exit = fadeOut(tween(160)),
+                                    ) {
+                                        MiniPlayerBar(
+                                            state = playerState,
+                                            onTogglePlay = viewModel::togglePlayPause,
+                                            onSeek = viewModel::seekPlayer,
+                                            onPrev = viewModel::playerPrev,
+                                            onNext = viewModel::playerNext,
+                                            onClose = viewModel::closePlayer,
+                                        )
+                                    }
+                                    ObsidianBottomBar(
+                                        selectedTab = selectedTab,
+                                        queueBadgeCount = if (queueState.isRunning) queueState.pendingCount else queueState.failedCount,
+                                        queueIsRunning = queueState.isRunning,
+                                        onTabSelected = { selectedTab = it },
+                                    )
+                                }
                             },
                         ) { innerPadding ->
                             Box(modifier = Modifier.fillMaxSize()) {
@@ -181,8 +201,8 @@ class MainActivity : ComponentActivity() {
                                             onArtistFilterChange = viewModel::onArtistFilterChange,
                                             onGenreFilterChange = viewModel::onGenreFilterChange,
                                             onLoadGenres = viewModel::loadGenresForPreview,
-                                            onStartDownload = { viewModel.startPreviewDownload { selectedTab = 2 } },
-                                            onOpenDoctor = { selectedTab = 3 },
+                                            onStartDownload = { viewModel.startPreviewDownload { selectedTab = 3 } },
+                                            onOpenDoctor = { selectedTab = 4 },
                                         )
                                         1 -> ExploreScreen(
                                             state = exploreState,
@@ -192,7 +212,7 @@ class MainActivity : ComponentActivity() {
                                             onPlatformChange = viewModel::setSearchPlatform,
                                             onRunSearch = viewModel::runInternalSearch,
                                             onToggleSearchItem = viewModel::toggleSearchSelection,
-                                            onDownloadSearchSelection = { viewModel.downloadSelectedSearchResults { selectedTab = 2 } },
+                                            onDownloadSearchSelection = { viewModel.downloadSelectedSearchResults { selectedTab = 3 } },
                                             onYtMusicQueryChange = viewModel::onYtMusicQueryChange,
                                             onYtAlbumFilterChange = viewModel::setYtAlbumFilter,
                                             onSearchYtAlbums = viewModel::searchYtMusicAlbums,
@@ -200,22 +220,37 @@ class MainActivity : ComponentActivity() {
                                             onClearYtAlbum = viewModel::clearSelectedYtAlbum,
                                             onToggleYtTrack = viewModel::toggleYtAlbumTrack,
                                             onToggleAllYtTracks = viewModel::toggleAllYtAlbumTracks,
-                                            onDownloadYtTracks = { viewModel.downloadSelectedYtAlbumTracks { selectedTab = 2 } },
-                                            onQuickDownloadYtAlbum = { album -> viewModel.quickDownloadYtAlbum(album) { selectedTab = 2 } },
+                                            onDownloadYtTracks = { viewModel.downloadSelectedYtAlbumTracks { selectedTab = 3 } },
+                                            onQuickDownloadYtAlbum = { album -> viewModel.quickDownloadYtAlbum(album) { selectedTab = 3 } },
                                             onArtistQueryChange = viewModel::onArtistQueryChange,
                                             onSearchArtists = viewModel::searchArtistsForDiscography,
                                             onSelectArtist = viewModel::selectArtist,
                                             onClearArtist = viewModel::clearSelectedArtist,
                                             onToggleRelease = viewModel::toggleReleaseSelection,
                                             onSelectAllReleases = viewModel::selectAllReleases,
-                                            onDownloadReleases = { viewModel.downloadSelectedReleases { selectedTab = 2 } },
+                                            onDownloadReleases = { viewModel.downloadSelectedReleases { selectedTab = 3 } },
                                         )
-                                        2 -> QueueScreen(
+                                        2 -> LibraryScreen(
+                                            state = libraryState,
+                                            playerState = playerState,
+                                            contentPadding = innerPadding,
+                                            onRefresh = viewModel::refreshLibrary,
+                                            onQueryChange = viewModel::onLibraryQueryChange,
+                                            onFilterChange = viewModel::setLibraryFilter,
+                                            onToggleFoldersMode = viewModel::setLibraryFoldersMode,
+                                            onSelectFolder = viewModel::selectLibraryFolder,
+                                            onPlayItem = viewModel::playLibraryItem,
+                                            onOpenExternal = viewModel::openLibraryExternal,
+                                            onOpenFolder = viewModel::openDownloadFolder,
+                                        )
+                                        3 -> QueueScreen(
                                             queueState = queueState,
                                             contentPadding = innerPadding,
                                             onCancel = viewModel::cancelQueue,
                                             onRetry = viewModel::retryFailedOrPending,
                                             onClear = viewModel::clearQueue,
+                                            onOpenLibrary = { selectedTab = 2 },
+                                            onPlayEntry = viewModel::playQueueEntry,
                                         )
                                         else -> SettingsScreen(
                                             settings = settings,

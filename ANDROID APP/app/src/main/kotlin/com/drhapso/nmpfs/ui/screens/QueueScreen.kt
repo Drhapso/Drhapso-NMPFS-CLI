@@ -28,6 +28,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -49,6 +51,7 @@ import com.drhapso.nmpfs.ui.components.AnimatedLinearBar
 import com.drhapso.nmpfs.ui.components.NmpfsUiDefaults
 import com.drhapso.nmpfs.ui.components.ObsidianCard
 import com.drhapso.nmpfs.ui.components.TrackStatusBadge
+import com.drhapso.nmpfs.ui.theme.AmberPrimary
 import com.drhapso.nmpfs.ui.theme.ErrorContainer
 import com.drhapso.nmpfs.ui.theme.ErrorRed
 import com.drhapso.nmpfs.ui.theme.ObsidianBg
@@ -65,6 +68,8 @@ fun QueueScreen(
     onCancel: () -> Unit,
     onRetry: () -> Unit,
     onClear: () -> Unit,
+    onOpenLibrary: () -> Unit,
+    onPlayEntry: (JobTrackEntry) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val retryCount = queueState.failedCount + queueState.pendingCount
@@ -100,21 +105,41 @@ fun QueueScreen(
                         style = MaterialTheme.typography.headlineSmall,
                         color = TextPrimary,
                     )
-                    if (!queueState.isRunning && queueState.entries.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Box(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
                                 .background(ObsidianSurface)
-                                .clickable(onClick = onClear),
+                                .clickable(onClick = onOpenLibrary),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Default.DeleteOutline,
-                                contentDescription = "Limpiar cola",
-                                tint = TextSecondary,
+                                imageVector = Icons.Default.FolderOpen,
+                                contentDescription = "Abrir biblioteca",
+                                tint = AmberPrimary,
                                 modifier = Modifier.size(18.dp),
                             )
+                        }
+                        if (!queueState.isRunning && queueState.entries.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(ObsidianSurface)
+                                    .clickable(onClick = onClear),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteOutline,
+                                    contentDescription = "Limpiar cola",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -237,7 +262,7 @@ fun QueueScreen(
                     color = ObsidianSurface,
                 ) {
                     Column {
-                        QueueEntryRow(entry = entry)
+                        QueueEntryRow(entry = entry, onPlay = { onPlayEntry(entry) })
                         if (!isLast) {
                             HorizontalDivider(
                                 modifier = Modifier.padding(horizontal = 16.dp),
@@ -291,11 +316,15 @@ fun QueueScreen(
 @Composable
 private fun QueueEntryRow(
     entry: JobTrackEntry,
+    onPlay: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val canPlay = (entry.status == TrackStatus.COMPLETED || entry.status == TrackStatus.SKIPPED) &&
+        entry.outputPath.isNotBlank()
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .then(if (canPlay) Modifier.clickable(onClick = onPlay) else Modifier)
             .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -335,6 +364,24 @@ private fun QueueEntryRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+            }
+        }
+        if (canPlay) {
+            Box(
+                modifier = Modifier
+                    .padding(end = 8.dp)
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(ObsidianSurfaceElevated)
+                    .clickable(onClick = onPlay),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Default.PlayArrow,
+                    contentDescription = "Reproducir",
+                    tint = AmberPrimary,
+                    modifier = Modifier.size(16.dp),
+                )
             }
         }
         TrackStatusBadge(
