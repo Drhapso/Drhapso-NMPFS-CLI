@@ -1,25 +1,21 @@
 {
   "versionCode": 1,
   "versionName": "1.0.0",
-  "changelog": "• Lanzamiento inicial con splash screen synthwave\n• Búsqueda oficial de álbumes y canciones en YT Music",
-  "telegramUrl": "",
-  "releasePageUrl": "https://github.com/Drhapso/Drhapso-NMPFS-CLI/releases",
+  "changelog": "En esta nueva release, integramos mejoras en el buscador CLI y una version 1.0 de la app para android",
+  "telegramUrl": "https://t.me/appsBK/203",
+  "releasePageUrl": "https://github.com/Drhapso/Drhapso-NMPFS-CLI/releases/tag/V.2.0",
   "apks": {
     "arm64-v8a": {
-      "url": "",
-      "sha256": ""
+      "url": "https://github.com/Drhapso/Drhapso-NMPFS-CLI/releases/download/V.2.0/NMPFS-v1.0.0-arm64-v8a.apk",
+      "sha256": "ae21a19fb1d960b9e7d2120d40b10f2be13f44ab0d835e30460ad70281e96037"
     },
     "armeabi-v7a": {
-      "url": "",
-      "sha256": ""
+      "url": "https://github.com/Drhapso/Drhapso-NMPFS-CLI/releases/download/V.2.0/NMPFS-v1.0.0-armeabi-v7a.apk",
+      "sha256": "fe37e3fc725c0071a99666f4cdce93854b85228ea2a7e346c777af658e66e776"
     },
     "x86_64": {
-      "url": "",
-      "sha256": ""
-    },
-    "universal": {
-      "url": "",
-      "sha256": ""
+      "url": "https://github.com/Drhapso/Drhapso-NMPFS-CLI/releases/download/V.2.0/NMPFS-v1.0.0-x86_64.apk",
+      "sha256": "116fcb938a2a7c506a35263081269ddf597a36ef63c465d804f25d8a15e49e42"
     }
   }
 }
