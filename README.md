@@ -1,173 +1,120 @@
-# 🎵 Drhapso Download Center — NMPFS
-### *(No More Paid For Streaming)*
+<div align="center">
+  <img src="docs/images/banner.jpg" alt="NMPFS: Drhapso Download Center, tu centro de descargas de música y video" width="100%" />
 
-> **Tu centro de descargas de audio en consola: 100% libre, sin suscripciones, sin licencias y fácil de usar.**
+  <h1>NMPFS · Drhapso Download Center</h1>
+  <p><strong>Descarga tu música, álbumes, playlists y videos en un solo lugar: gratis, guiado paso a paso y sin suscripciones.</strong></p>
 
-**NMPFS** te permite descargar canciones, álbumes, playlists completas, podcasts y audio desde múltiples plataformas directamente desde una interfaz en consola limpia, colorida y guiada paso a paso.
+  <p>
+    <img src="https://img.shields.io/badge/Windows_y_Linux-Compatible-0f1115?style=flat-square" alt="Windows y Linux" />
+    <img src="https://img.shields.io/badge/Gratis-Sin_suscripciones-f59e0b?style=flat-square" alt="Gratis" />
+    <img src="https://img.shields.io/badge/Audio_y_Video-M%C3%BAltiples_formatos-22c55e?style=flat-square" alt="Audio y Video" />
+    <img src="https://img.shields.io/badge/Car%C3%A1tulas-Autom%C3%A1ticas-22d3ee?style=flat-square" alt="Carátulas automáticas" />
+  </p>
+
+  <p>
+    <a href="#para-qué-sirve">Para qué sirve</a> ·
+    <a href="#cómo-se-ve">Cómo se ve</a> ·
+    <a href="#cómo-funciona">Cómo funciona</a> ·
+    <a href="#menú-principal">Menú principal</a> ·
+    <a href="#cómo-empezar">Cómo empezar</a> ·
+    <a href="#preguntas-frecuentes">Preguntas frecuentes</a>
+  </p>
+</div>
 
 ---
 
-## ✨ ¿Qué puedes hacer con NMPFS?
+## Para qué sirve
 
-- **Descargar desde enlaces o texto:** Pega un enlace de Spotify, un enlace directo (YouTube, SoundCloud y cientos de sitios compatibles) o simplemente escribe el nombre del artista y la canción.
-- **Descargas por lotes:** Crea un archivo `.txt` con decenas o miles de canciones/enlaces y descárgalos todos en cola automáticamente.
-- **Múltiples formatos de audio:** Guarda tu música en **MP3, FLAC, M4A, OPUS, WAV, AAC u OGG** con la calidad que prefieras.
-- **Música organizada y etiquetada:** Incrusta automáticamente el título, artista, álbum, número de pista y la carátula del álbum en cada archivo descargado.
-- **Playlists gigantes (+100 canciones):** Conecta tu cuenta gratuita de Spotify desde el propio menú para leer listas de miles de canciones sin límites.
-- **Menú limpio siempre:** Cada pantalla limpia la consola automáticamente y te ofrece volver al menú principal en cualquier momento escribiendo `0` o `volver`.
+**NMPFS** (*No More Paid For Streaming*) te ayuda a guardar tus canciones favoritas, discos completos, listas de reproducción y videos directamente en tu computadora.
+
+Todo funciona desde un **menú guiado muy fácil de seguir**: eliges un número, pegas un enlace o escribes un nombre, revisas la lista previa y confirmas. Tus archivos quedan guardados con su **título, artista, álbum y portada**.
 
 ---
 
-## 📁 Estructura del proyecto
+## Cómo se ve
 
-Así está organizado **NMPFS** para que encuentres todo fácilmente:
+<div align="center">
+  <img src="docs/images/preview.jpg" alt="Vista de referencia del menú guiado de NMPFS con opciones numeradas y cola de descargas con portadas" width="92%" />
+  <p><em>Vista de referencia: menú principal limpio con opciones numeradas y barra de progreso en vivo mientras se guardan tus archivos.</em></p>
+</div>
 
-```text
-NoMoreSpotiPaid/
-├── NMPFS.bat              # Lanzador principal para Windows (doble clic, abre como Administrador)
-├── install-linux.sh       # Instalador automático para Linux (Ubuntu, Debian, Fedora, Arch, etc.)
-├── nmpfs.sh               # Lanzador principal para Linux
-├── README.md              # Guía de uso y documentación general
-├── pyproject.toml         # Información básica del programa y comando "nmpfs"
-├── src/
-│   └── nmpfs/
-│       ├── __init__.py    # Nombre y versión de la aplicación
-│       ├── __main__.py    # Permite iniciar el programa como módulo
-│       ├── cli.py         # Menú interactivo en consola, pantallas y barras de progreso
-│       ├── config.py      # Guardado de tus preferencias (carpeta, formato, calidad)
-│       ├── metadata.py    # Lectura de información de canciones, álbumes y playlists
-│       └── downloader.py  # Descarga, conversión de formato y guardado de carátulas/etiquetas
-└── tests/
-    └── test_nmpfs.py      # Pruebas automáticas para verificar que todo funcione bien
+---
+
+## Cómo funciona
+
+```mermaid
+flowchart LR
+    A["1. Pega un enlace o busca"] --> B["2. Revisa la lista previa"]
+    B --> C["3. Guarda todo ordenado"]
 ```
 
+1. **Elige qué quieres bajar:** una canción, un álbum, una playlist, la discografía de un artista o un video.
+2. **Confirma antes de descargar:** NMPFS te muestra cuántas pistas encontró y cuánto dura cada una.
+3. **Disfruta tu biblioteca:** guarda todo con la calidad que elijas y lo acomoda por artista y álbum si tú quieres.
+
 ---
 
-## 🚀 Cómo empezar
+## Menú principal
 
-### 1. Abrir la aplicación (Windows)
-1. Ve a la carpeta del proyecto.
+Cada vez que abres NMPFS verás estas opciones claras (y en cualquier momento puedes escribir **`0`** para volver atrás):
+
+| Opción | Qué hace |
+| :---: | :--- |
+| **1. Descargar enlace o texto** | Pega un enlace de Spotify, YouTube, SoundCloud, TikTok, Bandcamp y muchos sitios más, o simplemente escribe el nombre de la canción y el artista. |
+| **2. Buscador interno** | Encuentra canciones, artistas o géneros sin tener que abrir el navegador. |
+| **3. Discografía completa** | Busca a un artista por su nombre y reúne sus álbumes, EPs y sencillos. |
+| **4. Descarga por lotes** | Dale un archivo `.txt` con varias canciones o enlaces (uno por línea) y los descargará todos seguidos. |
+| **5. Modo, formato y calidad** | Elige si prefieres solo **Audio** (MP3, FLAC, M4A, WAV, etc.), solo **Video** (MP4, MKV, etc.) o **Ambos**, además de la calidad. |
+| **6. Carpeta y etiquetas** | Escoge dónde se guardan tus descargas, si quieres incluir portada y etiquetas, y cuántas bajar al mismo tiempo. |
+| **7. Organizar biblioteca** | Acomoda automáticamente tus canciones actuales y futuras en carpetas de **Artista / Álbum**. |
+| **8. Conectar Spotify** | Opcional: vincula tu cuenta gratuita de Spotify si quieres descargar listas con **más de 100 canciones**. |
+| **9. Plataformas y diagnóstico** | Revisa qué sitios son compatibles y comprueba en segundos que todo está listo en tu equipo. |
+| **0. Salir** | Cierra el programa dejando la pantalla limpia. |
+
+---
+
+## Cómo empezar
+
+### En Windows
+1. Abre la carpeta del proyecto.
 2. Haz **doble clic en `NMPFS.bat`**.
-3. Acepta el permiso de Administrador cuando Windows te lo pida.
+3. Acepta el permiso que muestra Windows para abrirlo.
+4. ¡Listo! Verás el menú principal con tu configuración actual.
 
-### 2. Instalar y abrir la aplicación (Linux)
-Compatible con **Ubuntu, Linux Mint, Debian, Fedora, Arch Linux, SteamOS, Rocky/AlmaLinux y openSUSE**.
-
-1. Abre una terminal en la carpeta del proyecto y ejecuta el instalador automático:
+### En Linux
+Compatible con las distribuciones más populares (Ubuntu, Linux Mint, Debian, Fedora, Arch, SteamOS y más).
+1. Abre una terminal dentro de la carpeta del proyecto y ejecuta el instalador una sola vez:
    ```bash
-   chmod +x install-linux.sh nmpfs.sh
    ./install-linux.sh
    ```
-2. Inicia **NMPFS** en cualquier momento con:
+2. Cuando quieras usar la app, simplemente ejecuta:
    ```bash
    ./nmpfs.sh
    ```
-   *(O escribiendo `nmpfs` directamente si `~/.local/bin` está en tu PATH).*
-
-¡Listo! Se abrirá el menú principal con un resumen de tu configuración actual (formato elegido, carpeta de destino y estado de las herramientas de audio).
 
 ---
 
-## 🧭 Guía detallada del Menú Principal
+## Truco para listas gigantes de Spotify (+100 canciones)
 
-Al iniciar **NMPFS**, verás el panel de estado y estas opciones:
-
-### `1` • Descargar audio
-Ideal para descargar una canción, un álbum, una playlist o buscar por nombre.
-1. Escribe o pega:
-   - Un enlace de Spotify (canción, álbum, playlist, artista o podcast).
-   - Un enlace de otra plataforma (ej. YouTube).
-   - O simplemente el nombre: `Daft Punk - Instant Crush`.
-2. **NMPFS** mostrará una tabla previa con todas las canciones detectadas y su duración.
-3. Confirma con `s` (o pulsa **Enter**) para iniciar la descarga con barra de progreso en vivo, o escribe `n` para cancelar y volver al menú.
-
-> **Tip:** Si entras por error, escribe `0` o `volver` y regresarás al menú principal al instante.
+> [!TIP]
+> Por defecto, NMPFS funciona **sin iniciar sesión**, pero Spotify limita las listas públicas a 100 canciones si no usas una cuenta.
+> Si tienes playlists grandes (de 500 o miles de canciones), entra en la **Opción 8** del menú: el programa te guiará paso a paso para vincular tu cuenta gratuita y desbloquear la lista completa.
 
 ---
 
-### `2` • Descarga por lotes (archivo `.txt`)
-Pensada para descargar muchas canciones distintas de una sola vez.
-1. Crea un archivo de texto (por ejemplo `mi_lista.txt`) con una canción o enlace por línea:
-   ```text
-   # Líneas con # se ignoran
-   Daft Punk - One More Time
-   https://open.spotify.com/track/...
-   https://www.youtube.com/watch?v=...
-   ```
-2. Selecciona la opción `2` e indica la ruta del archivo `.txt`.
-3. Revisa la lista detectada y confirma para descargar toda la cola.
+## Preguntas frecuentes
 
----
+**¿Tengo que pagar o activar alguna licencia?**
+No. NMPFS es completamente gratuito.
 
-### `3` • Formato y calidad
-Personaliza cómo se guardan tus archivos de audio:
-- **Formatos disponibles:** `mp3`, `m4a`, `flac`, `opus`, `wav`, `aac`, `ogg`.
-- **Calidad:** `0` corresponde a la máxima calidad disponible (recomendado). También puedes indicar valores específicos como `320K`, `256K` o `192K`.
+**¿Dónde se guardan mis canciones y videos?**
+Por defecto se guardan en una carpeta llamada `NMPFS` dentro de tu carpeta de **Música**, pero puedes cambiarla fácilmente desde la **Opción 6**.
 
-Tus cambios quedan guardados automáticamente para futuras sesiones.
+**¿Puedo conservar la portada del álbum en cada canción?**
+Sí. NMPFS agrega automáticamente el título, el artista, el álbum y la imagen de portada para que tu reproductor los muestre bien.
 
----
+**¿Qué hago si entré a una opción por error?**
+Escribe `0` y volverás de inmediato al menú principal.
 
-### `4` • Carpeta y metadatos
-Configura dónde y cómo se guardan tus canciones:
-- **Carpeta de descargas:** Por defecto se guardan en `Música\NMPFS` dentro de tu usuario. Puedes cambiarla a cualquier carpeta que desees.
-- **Etiquetas (título, artista, álbum):** Activa o desactiva el etiquetado automático de cada canción.
-- **Carátula del álbum:** Decide si quieres que el archivo incluya la imagen de portada.
-
----
-
-### `5` • Credenciales Spotify *(para playlists de más de 100 canciones)*
-Por defecto, **NMPFS** funciona sin iniciar sesión y sin claves, pero Spotify limita las listas públicas sin cuenta a **100 canciones**.
-
-Si quieres descargar playlists grandes (por ejemplo de 500, 2,000 o 9,000 canciones):
-1. Crea una aplicación gratuita en el **Spotify Developer Dashboard**.
-2. En la configuración (**Settings → Redirect URIs**) de tu app en Spotify, agrega exactamente esta dirección y guarda:
-   `http://127.0.0.1:8888/callback`
-3. En **NMPFS**, entra a la **Opción 5**, pega tu **Client ID** y **Client Secret**.
-4. Cuando te pregunte si deseas iniciar sesión en el navegador, elige **`s` (Sí)** y acepta el permiso en la ventana que se abrirá.
-
-A partir de ese momento, el estado cambiará a **OAuth Usuario (Ilimitado)** y podrás leer playlists completas sin importar cuántas canciones tengan.
-
----
-
-### `6` • Diagnóstico
-Comprueba en segundos que todo lo necesario está listo para funcionar:
-- Versión del entorno.
-- Disponibilidad de las herramientas de descarga y conversión de audio.
-- Carpeta de salida configurada.
-
----
-
-### `0` • Salir
-Cierra la aplicación limpiando la pantalla.
-
----
-
-## ⚡ Uso rápido desde terminal (sin menú)
-
-Si prefieres ejecutar descargas en una sola línea sin abrir el menú interactivo:
-
-```powershell
-# Descargar una canción o playlist en MP3 confirmando automáticamente
-.\NMPFS.bat "https://open.spotify.com/track/..." -f mp3 -y
-
-# Buscar y descargar en formato FLAC en una carpeta específica
-.\NMPFS.bat "Daft Punk - Instant Crush" -f flac -o "D:\Musica" -y
-
-# Descargar desde un archivo de lista
-.\NMPFS.bat -b ".\mi_lista.txt" -f mp3 -y
-
-# Ver diagnóstico del sistema
-.\NMPFS.bat --doctor
-```
-
----
-
-## 💡 Preguntas frecuentes
-
-- **¿Necesito pagar o activar alguna licencia?**
-  No. **NMPFS** es completamente libre y gratuito.
-- **¿Por qué solo detectó 100 canciones en una playlist gigante?**
-  Porque estabas usando el modo sin cuenta. Vincula tu cuenta gratuita de Spotify en la **Opción 5** para leer la playlist completa.
-- **¿Cómo regreso al menú si me equivoqué de opción?**
-  Escribe `0` o `volver` en cualquier entrada de texto, o presiona `Enter` al finalizar una tarea para limpiar la pantalla y volver al inicio.
+**¿Cómo sé si me falta algún complemento en mi computadora?**
+Entra en la **Opción 9 (Plataformas y diagnóstico)** y el programa comprobará todo por ti.
