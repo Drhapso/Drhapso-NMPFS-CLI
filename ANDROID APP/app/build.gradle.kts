@@ -1,3 +1,5 @@
+import java.io.File
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.compose.compiler)
@@ -53,6 +55,41 @@ android {
 
 kotlin {
   jvmToolchain(17)
+}
+
+// Automatically copy built APKs to the user's "APKs_Listos" folder.
+// Override with -Pnmpfs.apkOutputDir=<path> if building on another machine.
+val apkOutputPath: String = providers.gradleProperty("nmpfs.apkOutputDir")
+  .orElse("C:/Users/Drhapso/Documents/PROYECTOS IA INDEPENDIENTES/APKs_Listos")
+  .get()
+val appVersionName: String = android.defaultConfig.versionName ?: "1.0.0"
+
+val copyDebugApkToReady by tasks.registering(Copy::class) {
+  from(layout.buildDirectory.dir("outputs/apk/debug")) {
+    include("*.apk")
+  }
+  into(File(apkOutputPath))
+  rename("app-(.+)-debug\\.apk", "NMPFS-v$appVersionName-$1.apk")
+  rename("app-debug\\.apk", "NMPFS-v$appVersionName-debug.apk")
+}
+
+val copyReleaseApkToReady by tasks.registering(Copy::class) {
+  from(layout.buildDirectory.dir("outputs/apk/release")) {
+    include("*.apk")
+  }
+  into(File(apkOutputPath))
+  rename("app-(.+)-release-unsigned\\.apk", "NMPFS-v$appVersionName-$1-release-unsigned.apk")
+  rename("app-(.+)-release\\.apk", "NMPFS-v$appVersionName-$1-release.apk")
+  rename("app-release-unsigned\\.apk", "NMPFS-v$appVersionName-release-unsigned.apk")
+  rename("app-release\\.apk", "NMPFS-v$appVersionName-release.apk")
+}
+
+tasks.matching { it.name == "assembleDebug" }.configureEach {
+  finalizedBy(copyDebugApkToReady)
+}
+
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+  finalizedBy(copyReleaseApkToReady)
 }
 
 dependencies {
